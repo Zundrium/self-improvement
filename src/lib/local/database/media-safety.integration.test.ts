@@ -1,12 +1,15 @@
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDefaultAppState, LocalAppDatabase, LocalAppStore } from '../state';
+import { BACKUP_ENVELOPE_VERSION, parseBackupJson, serializeBackupEnvelope } from '../backup';
 import { LocalAppService } from '../service';
 import type { NativeDatabaseConnection } from './connection';
 
 const files = vi.hoisted(() => ({
 	values: new Map<string, string>(),
 	failNextRead: false,
+	failWriteNumber: undefined as number | undefined,
+	readPaths: [] as string[],
 	failSecurePath: undefined as string | undefined,
 	failStatPath: undefined as string | undefined,
 	failDeletePath: undefined as string | undefined,
@@ -17,10 +20,13 @@ vi.mock('@capacitor/filesystem', () => ({
 	Directory: { Data: 'DATA' },
 	Filesystem: {
 		writeFile: async ({ path, data }: { path: string; data: string }) => {
+			if (files.failWriteNumber !== undefined && (files.failWriteNumber -= 1) === 0)
+				throw new Error('Storage is full');
 			files.values.set(path, data);
 		},
 		readFile: async ({ path }: { path: string }) => {
 			files.reads += 1;
+			files.readPaths.push(path);
 			if (files.failNextRead) {
 				files.failNextRead = false;
 				throw new Error('Transient I/O failure');
@@ -63,7 +69,215 @@ afterEach(() => {
 	files.failSecurePath = undefined;
 	files.failStatPath = undefined;
 	files.failDeletePath = undefined;
+	files.failWriteNumber = undefined;
+	files.readPaths = [];
 	files.reads = 0;
+});
+
+describe('several photos per meal', () => {
+	const image = (value: string) => `data:image/jpeg;base64,${btoa(value)}`;
+	const photo = (name: string) => ({
+		imageDataUrl: image(name),
+		thumbnailDataUrl: image(`small ${name}`)
+	});
+	const contents = () => [...files.values.values()].map(atob).sort();
+	const withThumbnails = (...names: string[]) =>
+		names.flatMap((name) => [name, `small ${name}`]).sort();
+
+	async function setup() {
+		const sqlite = new DatabaseSync(':memory:');
+		const controls: AdapterControls = {};
+		const database = new LocalAppDatabase(`media-photos-${crypto.randomUUID()}`);
+		const store = new LocalAppStore(database, async () => sqliteAdapter(sqlite, controls));
+		const service = new LocalAppService(store, () => new Date('2026-09-05T12:00:00.000Z'));
+		await store.replaceState({
+			...nutritionState(),
+			nutrition: {
+				profile: {
+					weightKg: 70,
+					heightCm: 175,
+					age: 30,
+					gender: 'female',
+					activityLevel: 'moderate',
+					dailyCalorieGoal: 2_000,
+					goalMode: 'custom',
+					eatingWindowEnabled: false,
+					eatingWindowStart: '12:00',
+					eatingWindowEnd: '20:00'
+				},
+				entries: [],
+				fastingDates: []
+			}
+		});
+		const body = (photos: unknown[]) => ({
+			date: '2026-09-05',
+			time: '10:00',
+			timeZoneOffset: 0,
+			meals: [{ id: 'meal', name: 'Lunch', photos, ingredients: [{ name: 'Rice', calories: 1 }] }]
+		});
+		const { entry } = await service.execute(
+			'createNutritionEntry',
+			body(['a', 'b', 'c', 'd'].map(photo))
+		);
+		return {
+			store,
+			service,
+			controls,
+			entry,
+			photos: entry.meals[0].photos,
+			save: (photos: unknown[]) =>
+				service.execute('updateNutritionEntry', { entryId: entry.id, entry: body(photos) }),
+			storedImages: async () =>
+				(await service.execute('nutritionEntry', { entryId: entry.id })).entry.meals[0].photos.map(
+					({ imageDataUrl }) => atob(imageDataUrl.split(',')[1])
+				),
+			close: () => {
+				database.close();
+				sqlite.close();
+			}
+		};
+	}
+
+	it('round-trips four photos in order through a backup', async () => {
+		const { store, photos, storedImages, close } = await setup();
+		try {
+			const envelope = {
+				version: BACKUP_ENVELOPE_VERSION,
+				createdAt: '2026-09-05T12:00:00.000Z',
+				state: await store.exportState()
+			};
+			const restored = parseBackupJson(serializeBackupEnvelope(envelope));
+			expect(restored.state.nutrition.entries[0].meals[0].photos).toEqual(photos);
+
+			await store.replaceState(createDefaultAppState());
+			expect(contents()).toEqual([]);
+			await store.replaceState(restored.state);
+
+			expect(await storedImages()).toEqual(['a', 'b', 'c', 'd']);
+			expect(contents()).toEqual(withThumbnails('a', 'b', 'c', 'd'));
+		} finally {
+			close();
+		}
+	});
+
+	it('adds, removes and reorders photos without touching the files of others', async () => {
+		const { photos, save, storedImages, close } = await setup();
+		try {
+			const [a, b, c, d] = photos;
+			const before = new Map(files.values);
+
+			await save([d, b, a, c]);
+			expect(await storedImages()).toEqual(['d', 'b', 'a', 'c']);
+			expect(files.values).toEqual(before);
+
+			await save([d, a]);
+			expect(await storedImages()).toEqual(['d', 'a']);
+			expect(contents()).toEqual(withThumbnails('a', 'd'));
+
+			await save([photo('e'), a, d]);
+			expect(await storedImages()).toEqual(['e', 'a', 'd']);
+			expect(contents()).toEqual(withThumbnails('a', 'd', 'e'));
+
+			await save([]);
+			expect(contents()).toEqual([]);
+		} finally {
+			close();
+		}
+	});
+
+	it.each([
+		['writing the second new file', { failWriteNumber: 2 }, {}],
+		['the database commit', {}, { failNextCommit: true }]
+	])('keeps every photo and its order when %s fails', async (_step, file, control) => {
+		const { photos, save, storedImages, controls, close } = await setup();
+		try {
+			const [a, b, c, d] = photos;
+			const before = new Map(files.values);
+			Object.assign(files, file);
+			Object.assign(controls, control);
+
+			await expect(
+				save([d, photo('e'), a, { ...b, imageDataUrl: image('changed') }])
+			).rejects.toThrow();
+
+			expect(files.values).toEqual(before);
+			expect(await storedImages()).toEqual(['a', 'b', 'c', 'd']);
+			await save([c, d, a, b]);
+			expect(await storedImages()).toEqual(['c', 'd', 'a', 'b']);
+		} finally {
+			close();
+		}
+	});
+
+	it('reads only the first thumbnail of each entry for the day log', async () => {
+		const { store, service, photos, save, close } = await setup();
+		try {
+			const [a, b] = photos;
+			const log = () => service.execute('nutritionLog', { date: '2026-09-05' });
+			files.readPaths = [];
+			const [entry] = (await log()).entries;
+			expect(entry.thumbnail).toBe(image('small a'));
+			expect(entry).not.toHaveProperty('meals');
+			expect(files.readPaths).toEqual([expect.stringContaining(`${a.id}-thumbnail`)]);
+
+			await save([b, a]);
+			expect((await log()).entries[0].thumbnail).toBe(image('small b'));
+
+			await store.replaceState({
+				...nutritionState(),
+				nutrition: {
+					...(await store.read()).nutrition,
+					entries: nutritionState().nutrition.entries
+				}
+			});
+			files.readPaths = [];
+			expect((await log()).entries[0].thumbnail).toBe(image('hello'));
+			expect(files.readPaths).toHaveLength(1);
+		} finally {
+			close();
+		}
+	});
+
+	it('exports photos when only a thumbnail cannot be read', async () => {
+		const { store, close } = await setup();
+		try {
+			for (const path of files.values.keys())
+				if (path.includes('-thumbnail')) files.values.delete(path);
+			const [{ meals }] = (await store.exportState()).nutrition.entries;
+			expect(meals[0].photos.map(({ thumbnailDataUrl }) => thumbnailDataUrl)).toEqual(
+				Array(4).fill('')
+			);
+		} finally {
+			close();
+		}
+	});
+
+	it('unlocks the photo achievement for a meal with photos', async () => {
+		const { store, close } = await setup();
+		try {
+			const { achievementUnlocks } = (await store.readDomains(['gamification'])).gamification;
+			expect(achievementUnlocks.map(({ achievementId }) => achievementId)).toContain(
+				'nutrition-photo-meal'
+			);
+		} finally {
+			close();
+		}
+	});
+
+	it('finds a photo meal that was stored before the achievement was checked', async () => {
+		const { store, entry, close } = await setup();
+		try {
+			await store.updateDomains(['gamification'], (state) => {
+				state.gamification.achievementUnlocks = [];
+			});
+			const projection = await store.readGamificationProjection();
+			expect(projection.nutrition.entries.find(({ id }) => id === entry.id)?.meals).toMatchObject([
+				{ photos: [{}, {}, {}, {}] }
+			]);
+		} finally {
+			close();
+		}
+	});
 });
 
 describe('native nutrition media safety', () => {
@@ -99,8 +313,8 @@ describe('native nutrition media safety', () => {
 				...entry,
 				id: 'other',
 				meals: [
-					{ ...meal, id: 'other-first', imageDataUrl: '' },
-					{ ...meal, id: 'other-second' }
+					{ ...meal, id: 'other-first', photos: [] },
+					{ ...meal, id: 'other-second', photos: [{ ...meal.photos[0], id: 'other-photo' }] }
 				]
 			});
 			await store.replaceState(state);
@@ -122,7 +336,10 @@ describe('native nutrition media safety', () => {
 
 			expect(files.reads).toBe(1);
 			expect(saved).toMatchObject({
-				entry: { notes: 'Edited', meals: [{ imageDataUrl: 'data:image/jpeg;base64,aGVsbG8=' }] }
+				entry: {
+					notes: 'Edited',
+					meals: [{ photos: [{ imageDataUrl: 'data:image/jpeg;base64,aGVsbG8=' }] }]
+				}
 			});
 			expect(before).toHaveLength(2);
 			expect(others()).toEqual(before);
@@ -168,7 +385,7 @@ describe('native nutrition media safety', () => {
 			await expect(store.exportState()).rejects.toThrow('Please retry the backup');
 			await expect(store.exportState()).resolves.toMatchObject({
 				nutrition: {
-					entries: [{ meals: [{ imageDataUrl: 'data:image/jpeg;base64,aGVsbG8=' }] }]
+					entries: [{ meals: [{ photos: [{ imageDataUrl: 'data:image/jpeg;base64,aGVsbG8=' }] }] }]
 				}
 			});
 		} finally {
@@ -193,7 +410,8 @@ describe('native nutrition media safety', () => {
 
 			expect(files.values.get(path)).toBe('aGVsbG8=');
 			expect(
-				(await store.readNutritionEntry('entry')).nutrition.entries[0].meals[0].imageDataUrl
+				(await store.readNutritionEntry('entry')).nutrition.entries[0].meals[0].photos[0]
+					.imageDataUrl
 			).toBe('data:image/jpeg;base64,aGVsbG8=');
 		} finally {
 			database.close();
@@ -365,7 +583,9 @@ function nutritionState() {
 			{
 				id: 'meal',
 				name: 'Meal',
-				imageDataUrl: 'data:image/jpeg;base64,aGVsbG8=',
+				photos: [
+					{ id: 'photo', imageDataUrl: 'data:image/jpeg;base64,aGVsbG8=', thumbnailDataUrl: '' }
+				],
 				ingredients: [],
 				totals
 			}

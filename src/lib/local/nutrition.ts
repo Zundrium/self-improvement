@@ -1,15 +1,24 @@
 import type {
 	NutritionEntry,
 	NutritionIngredient,
+	NutritionLogEntry,
 	NutritionMeal,
+	NutritionPhoto,
 	NutritionProfile,
 	NutritionTotals
 } from '$lib/app/model';
-import { type ActivityLevel, calculateTdee } from './nutrition/model';
+import {
+	type ActivityLevel,
+	calculateTdee,
+	MAX_MEAL_PHOTOS,
+	storedMediaReference,
+	thumbnailMediaId
+} from './nutrition/model';
 
 const EMPTY_TOTALS: NutritionTotals = { calories: 0, proteinG: 0, carbsG: 0, fatG: 0, count: 0 };
 const ACTIVITY_LEVELS = ['sedentary', 'light', 'moderate', 'active', 'very_active'] as const;
-export const MAX_NUTRITION_IMAGE_DATA_URL_LENGTH = 160 * 1024;
+export const MAX_NUTRITION_IMAGE_DATA_URL_LENGTH = 250 * 1024;
+export const MAX_NUTRITION_THUMBNAIL_DATA_URL_LENGTH = 24 * 1024;
 
 export function nutritionProfile(
 	input: Record<string, unknown>,
@@ -72,7 +81,12 @@ export function createNutritionEntry(input: {
 }
 
 export function replaceNutritionEntry(entry: NutritionEntry, input: Record<string, unknown>) {
-	const meals = Array.isArray(input.meals) ? validMeals(input.meals) : entry.meals;
+	const meals = Array.isArray(input.meals)
+		? validMeals(
+				input.meals,
+				entry.meals.flatMap(({ photos }) => photos)
+			)
+		: entry.meals;
 	return withEntryTotals({
 		...entry,
 		date: String(input.date ?? entry.date),
@@ -87,13 +101,13 @@ export function replaceNutritionEntry(entry: NutritionEntry, input: Record<strin
 	});
 }
 
-export function sumEntries(entries: NutritionEntry[]) {
+export function sumEntries(entries: Array<Pick<NutritionLogEntry, 'totals'>>) {
 	return roundTotals(
 		entries.reduce((total, entry) => addTotals(total, entry.totals), EMPTY_TOTALS)
 	);
 }
 
-function normalizeMeal(input: unknown): NutritionMeal {
+function normalizeMeal(input: unknown, storedPhotos: Map<string, NutritionPhoto>): NutritionMeal {
 	const meal = asRecord(input);
 	const ingredients = Array.isArray(meal.ingredients)
 		? meal.ingredients
@@ -104,9 +118,36 @@ function normalizeMeal(input: unknown): NutritionMeal {
 	return {
 		id: typeof meal.id === 'string' && meal.id ? meal.id : crypto.randomUUID(),
 		name: cleanText(meal.name, 'Meal', 120),
-		imageDataUrl: cleanImageDataUrl(meal.imageDataUrl),
+		photos: normalizePhotos(meal.photos, storedPhotos),
 		ingredients,
 		totals: totalsFromIngredients(ingredients)
+	};
+}
+
+function normalizePhotos(input: unknown, storedPhotos: Map<string, NutritionPhoto>) {
+	const photos = Array.isArray(input) ? input : [];
+	if (photos.length > MAX_MEAL_PHOTOS)
+		throw new Error(`Add at most ${MAX_MEAL_PHOTOS} photos to a meal.`);
+	return photos.map((photo) => normalizePhoto(asRecord(photo), storedPhotos));
+}
+
+/** Only an id this entry already stores is kept, once, so a photo can never replace another one. */
+function normalizePhoto(
+	photo: Record<string, unknown>,
+	storedPhotos: Map<string, NutritionPhoto>
+): NutritionPhoto {
+	const stored = storedPhotos.get(String(photo.id));
+	if (stored) storedPhotos.delete(stored.id);
+	const id = stored?.id ?? crypto.randomUUID();
+	return {
+		id,
+		imageDataUrl:
+			keptImage(photo.imageDataUrl, id, stored?.imageDataUrl) ||
+			validImageDataUrl(photo.imageDataUrl, MAX_NUTRITION_IMAGE_DATA_URL_LENGTH),
+		thumbnailDataUrl: photo.thumbnailDataUrl
+			? keptImage(photo.thumbnailDataUrl, thumbnailMediaId(id), stored?.thumbnailDataUrl) ||
+				validImageDataUrl(photo.thumbnailDataUrl, MAX_NUTRITION_THUMBNAIL_DATA_URL_LENGTH)
+			: ''
 	};
 }
 
@@ -194,8 +235,12 @@ function cleanGoalMode(value: unknown, current?: NutritionProfile['goalMode']) {
 	return current ?? 'estimated';
 }
 
-function validMeals(input: unknown[]) {
-	const meals = input.slice(0, 30).map(normalizeMeal).filter(hasMealContent);
+function validMeals(input: unknown[], stored: NutritionPhoto[] = []) {
+	const storedPhotos = new Map(stored.map((photo) => [photo.id, photo]));
+	const meals = input
+		.slice(0, 30)
+		.map((meal) => normalizeMeal(meal, storedPhotos))
+		.filter(hasMealContent);
 	if (!meals.some((meal) => meal.ingredients.length)) {
 		throw new Error('Add at least one named ingredient.');
 	}
@@ -241,9 +286,20 @@ function cleanNumber(value: unknown, fallback: number, maximum: number) {
 		: fallback;
 }
 
-function cleanImageDataUrl(value: unknown) {
-	if (typeof value !== 'string' || value.length > MAX_NUTRITION_IMAGE_DATA_URL_LENGTH) return '';
-	return /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(value) ? value : '';
+/** Unchanged photos stay valid, also when they are larger than the current limit or could not be read. */
+function keptImage(value: unknown, mediaId: string, stored: string | undefined) {
+	return stored && (value === stored || value === storedMediaReference(mediaId)) ? stored : '';
+}
+
+function validImageDataUrl(value: unknown, maximum: number) {
+	if (
+		typeof value !== 'string' ||
+		!/^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(value)
+	)
+		throw new Error('A meal photo could not be saved. Use a JPG, PNG, or WebP photo.');
+	if (value.length > maximum)
+		throw new Error('A meal photo is too large to save. Choose a smaller photo.');
+	return value;
 }
 
 function asRecord(value: unknown): Record<string, unknown> {

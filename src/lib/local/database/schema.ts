@@ -238,7 +238,6 @@ export const nutritionMeals = sqliteTable(
 			.references(() => nutritionEntries.id, { onDelete: 'cascade' }),
 		position: integer('position').notNull(),
 		name: text('name').notNull(),
-		mediaId: text('media_id').references(() => nutritionMedia.id, { onDelete: 'set null' }),
 		calories: integer('calories').notNull(),
 		proteinG: real('protein_g').notNull(),
 		carbsG: real('carbs_g').notNull(),
@@ -246,6 +245,21 @@ export const nutritionMeals = sqliteTable(
 		ingredientCount: integer('ingredient_count').notNull()
 	},
 	(table) => [index('nutrition_meals_entry_position_idx').on(table.entryId, table.position)]
+);
+/** Ordered photos of a meal; the media id is also the photo id. */
+export const nutritionMealPhotos = sqliteTable(
+	'nutrition_meal_photos',
+	{
+		mediaId: text('media_id')
+			.primaryKey()
+			.references(() => nutritionMedia.id, { onDelete: 'cascade' }),
+		mealId: text('meal_id')
+			.notNull()
+			.references(() => nutritionMeals.id, { onDelete: 'cascade' }),
+		position: integer('position').notNull(),
+		thumbnailId: text('thumbnail_id').references(() => nutritionMedia.id, { onDelete: 'set null' })
+	},
+	(table) => [index('nutrition_meal_photos_meal_position_idx').on(table.mealId, table.position)]
 );
 export const nutritionIngredients = sqliteTable(
 	'nutrition_ingredients',
@@ -407,6 +421,7 @@ export const sqliteTables = {
 	nutritionEntries,
 	nutritionMedia,
 	nutritionMeals,
+	nutritionMealPhotos,
 	nutritionIngredients,
 	nutritionFastingDates,
 	meditationSessions,
@@ -461,6 +476,7 @@ export const TABLE_KEYS: { [K in TableName]: Array<keyof RelationalRows[K] & str
 	nutritionEntries: ['id'],
 	nutritionMedia: ['id'],
 	nutritionMeals: ['id'],
+	nutritionMealPhotos: ['mediaId'],
 	nutritionIngredients: ['id'],
 	nutritionFastingDates: ['localDate'],
 	meditationSessions: ['id'],
@@ -591,12 +607,17 @@ export const TABLE_COLUMNS: { [K in TableName]: Record<keyof RelationalRows[K] &
 			entryId: 'entry_id',
 			position: 'position',
 			name: 'name',
-			mediaId: 'media_id',
 			calories: 'calories',
 			proteinG: 'protein_g',
 			carbsG: 'carbs_g',
 			fatG: 'fat_g',
 			ingredientCount: 'ingredient_count'
+		},
+		nutritionMealPhotos: {
+			mediaId: 'media_id',
+			mealId: 'meal_id',
+			position: 'position',
+			thumbnailId: 'thumbnail_id'
 		},
 		nutritionIngredients: {
 			id: 'id',
@@ -678,7 +699,7 @@ export const BOOLEAN_COLUMNS: Partial<Record<TableName, string[]>> = {
 	nativeSyncStatus: ['failureRetryable']
 };
 
-export const SQLITE_SCHEMA_VERSION = 4;
+export const SQLITE_SCHEMA_VERSION = 5;
 export const SQLITE_DATABASE_NAME = 'self-improvement-local-v2';
 export const BROWSER_DATABASE_NAME = 'self-improvement-local-v2';
 
@@ -711,11 +732,13 @@ CREATE TABLE fitness_completions (workout_id INTEGER NOT NULL, local_date TEXT N
 CREATE INDEX fitness_completions_date_idx ON fitness_completions(local_date DESC);
 CREATE TABLE nutrition_entries (id TEXT PRIMARY KEY, local_date TEXT NOT NULL, name TEXT NOT NULL, notes TEXT NOT NULL, created_at TEXT NOT NULL, calories INTEGER NOT NULL, protein_g REAL NOT NULL, carbs_g REAL NOT NULL, fat_g REAL NOT NULL, ingredient_count INTEGER NOT NULL);
 CREATE TABLE nutrition_media (id TEXT PRIMARY KEY, mime_type TEXT NOT NULL, byte_size INTEGER NOT NULL, relative_path TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL);
-CREATE TABLE nutrition_meals (id TEXT PRIMARY KEY, entry_id TEXT NOT NULL, position INTEGER NOT NULL, name TEXT NOT NULL, media_id TEXT, calories INTEGER NOT NULL, protein_g REAL NOT NULL, carbs_g REAL NOT NULL, fat_g REAL NOT NULL, ingredient_count INTEGER NOT NULL, FOREIGN KEY (entry_id) REFERENCES nutrition_entries(id) ON DELETE CASCADE, FOREIGN KEY (media_id) REFERENCES nutrition_media(id) ON DELETE SET NULL);
+CREATE TABLE nutrition_meals (id TEXT PRIMARY KEY, entry_id TEXT NOT NULL, position INTEGER NOT NULL, name TEXT NOT NULL, calories INTEGER NOT NULL, protein_g REAL NOT NULL, carbs_g REAL NOT NULL, fat_g REAL NOT NULL, ingredient_count INTEGER NOT NULL, FOREIGN KEY (entry_id) REFERENCES nutrition_entries(id) ON DELETE CASCADE);
+CREATE TABLE nutrition_meal_photos (media_id TEXT PRIMARY KEY, meal_id TEXT NOT NULL, position INTEGER NOT NULL, thumbnail_id TEXT, FOREIGN KEY (media_id) REFERENCES nutrition_media(id) ON DELETE CASCADE, FOREIGN KEY (meal_id) REFERENCES nutrition_meals(id) ON DELETE CASCADE, FOREIGN KEY (thumbnail_id) REFERENCES nutrition_media(id) ON DELETE SET NULL);
 CREATE TABLE nutrition_ingredients (id TEXT PRIMARY KEY, meal_id TEXT NOT NULL, position INTEGER NOT NULL, name TEXT NOT NULL, quantity REAL NOT NULL, unit TEXT NOT NULL, calories REAL NOT NULL, protein_g REAL NOT NULL, carbs_g REAL NOT NULL, fat_g REAL NOT NULL, notes TEXT NOT NULL, FOREIGN KEY (meal_id) REFERENCES nutrition_meals(id) ON DELETE CASCADE);
 CREATE TABLE nutrition_fasting_dates (local_date TEXT PRIMARY KEY);
 CREATE INDEX nutrition_entries_date_created_idx ON nutrition_entries(local_date DESC, created_at DESC);
 CREATE INDEX nutrition_meals_entry_position_idx ON nutrition_meals(entry_id, position);
+CREATE INDEX nutrition_meal_photos_meal_position_idx ON nutrition_meal_photos(meal_id, position);
 CREATE INDEX nutrition_ingredients_meal_position_idx ON nutrition_ingredients(meal_id, position);
 CREATE TABLE meditation_sessions (id TEXT PRIMARY KEY, local_date TEXT NOT NULL, duration_seconds INTEGER NOT NULL, started_at INTEGER NOT NULL);
 CREATE INDEX meditation_sessions_date_idx ON meditation_sessions(local_date DESC);
@@ -736,7 +759,7 @@ CREATE TABLE rewards (id TEXT PRIMARY KEY, name TEXT NOT NULL, emoji TEXT NOT NU
 CREATE TABLE redemptions (id TEXT PRIMARY KEY, reward_id TEXT, name TEXT NOT NULL, emoji TEXT NOT NULL, price INTEGER NOT NULL, redeemed_at TEXT NOT NULL, FOREIGN KEY (reward_id) REFERENCES rewards(id) ON DELETE SET NULL);
 CREATE INDEX redemptions_date_idx ON redemptions(redeemed_at DESC);
 CREATE TABLE native_sync_status (tracker_id TEXT PRIMARY KEY, permission TEXT NOT NULL, outcome TEXT NOT NULL, last_attempt_at TEXT, last_success_at TEXT, failure_category TEXT, failure_message TEXT, failure_retryable INTEGER NOT NULL DEFAULT 1 CHECK (failure_retryable IN (0, 1)));
-PRAGMA user_version = 4;
+PRAGMA user_version = 5;
 `;
 
 /** Each entry upgrades a database from its key to the next version. */
@@ -752,6 +775,13 @@ PRAGMA user_version = 3;
 ALTER TABLE steps_settings ADD COLUMN source_id TEXT;
 CREATE TABLE step_day_sources (local_date TEXT NOT NULL, source_id TEXT NOT NULL, name TEXT NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (local_date, source_id), FOREIGN KEY (local_date) REFERENCES step_days(local_date) ON DELETE CASCADE);
 PRAGMA user_version = 4;
+`,
+	// Migrated databases keep the unused nutrition_meals.media_id: SQLite cannot drop a foreign key column.
+	4: `
+CREATE TABLE nutrition_meal_photos (media_id TEXT PRIMARY KEY, meal_id TEXT NOT NULL, position INTEGER NOT NULL, thumbnail_id TEXT, FOREIGN KEY (media_id) REFERENCES nutrition_media(id) ON DELETE CASCADE, FOREIGN KEY (meal_id) REFERENCES nutrition_meals(id) ON DELETE CASCADE, FOREIGN KEY (thumbnail_id) REFERENCES nutrition_media(id) ON DELETE SET NULL);
+CREATE INDEX nutrition_meal_photos_meal_position_idx ON nutrition_meal_photos(meal_id, position);
+INSERT INTO nutrition_meal_photos (media_id, meal_id, position) SELECT media_id, id, 0 FROM nutrition_meals WHERE media_id IN (SELECT id FROM nutrition_media);
+PRAGMA user_version = 5;
 `
 };
 
@@ -780,7 +810,8 @@ export const DEXIE_STORES: Record<TableName, string> = {
 	fitnessCompletions: '[workoutId+localDate], localDate',
 	nutritionEntries: 'id, [localDate+createdAt], localDate',
 	nutritionMedia: 'id, &relativePath',
-	nutritionMeals: 'id, [entryId+position], entryId, mediaId',
+	nutritionMeals: 'id, [entryId+position], entryId',
+	nutritionMealPhotos: 'mediaId, [mealId+position], mealId',
 	nutritionIngredients: 'id, [mealId+position], mealId',
 	nutritionFastingDates: 'localDate',
 	meditationSessions: 'id, localDate',

@@ -1,6 +1,7 @@
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { StepsPayload } from '$domain/payloads';
+import type { NutritionLogData } from '$lib/app/model';
 import { dateKeysEndingAt } from '$lib/trackers/dates';
 import { ingestNativePayload } from '../native-processing';
 import { LocalAppService } from '../service';
@@ -59,6 +60,7 @@ const DAYS = 365;
 const PHOTOS = 60;
 const PHOTO_BYTES = 110_000;
 const RUNS = 9;
+const THUMBNAIL = 'data:image/jpeg;base64,dGh1bWI=';
 
 /** Counts of this benchmark on the code before the storage optimisation (d191577). */
 const BEFORE = {
@@ -91,9 +93,12 @@ describe('native storage benchmark with one year of data', () => {
 		expect(report['daily read'].photos).toBe(0);
 	});
 
-	it('reads a nutrition day with only its own photos', async () => {
-		await measure('nutrition day read', () => service.request(`/api/app/nutrition/log/${TODAY}`));
+	it('reads a nutrition day with one thumbnail per entry', async () => {
+		const day = await measure('nutrition day read', () =>
+			service.request<NutritionLogData>(`/api/app/nutrition/log/${TODAY}`)
+		);
 
+		expect(day.entries.map(({ thumbnail }) => thumbnail)).toEqual(Array(3).fill(THUMBNAIL));
 		expect(report['nutrition day read'].photos).toBe(3);
 	});
 
@@ -120,9 +125,10 @@ describe('native storage benchmark with one year of data', () => {
 		expect(nutrition.entries).toHaveLength(DAYS * 3 + RUNS);
 		expect(
 			nutrition.entries
-				.flatMap(({ meals }) => meals)
+				.flatMap(({ meals }) => meals.flatMap(({ photos }) => photos))
 				.filter(({ imageDataUrl }) => imageDataUrl.startsWith('data:'))
 		).toHaveLength(PHOTOS + RUNS);
+		expect(report['create meal'].photos).toBe(0);
 		expect(reads(report['create meal'])).toBeLessThanOrEqual(reads(BEFORE.createMeal) / 2);
 	}, 60_000);
 
@@ -246,7 +252,9 @@ function nutritionEntry(date: string, hour: number, index: number, hasPhoto: boo
 			{
 				id: `meal-${index}`,
 				name: 'Example meal',
-				imageDataUrl: hasPhoto ? photo(index) : '',
+				photos: hasPhoto
+					? [{ id: `photo-${index}`, imageDataUrl: photo(index), thumbnailDataUrl: THUMBNAIL }]
+					: [],
 				totals,
 				ingredients: Array.from({ length: 4 }, (_, position) => ({
 					id: `ingredient-${index}-${position}`,
@@ -310,7 +318,7 @@ function newMeal(run: number) {
 		meals: [
 			{
 				name: 'New meal',
-				imageDataUrl: photo(10_000 + run),
+				photos: [{ imageDataUrl: photo(10_000 + run), thumbnailDataUrl: THUMBNAIL }],
 				ingredients: [0, 1, 2, 3].map(ingredient)
 			}
 		]

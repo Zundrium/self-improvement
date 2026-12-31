@@ -1,10 +1,13 @@
 import { localSecretStore } from '$lib/local/secrets';
+import { MAX_MEAL_PHOTOS } from '$lib/local/nutrition/model';
 import mealAnalysisPromptTemplate from './prompts/meal-analysis.txt?raw';
 import mealRefinementPromptTemplate from './prompts/meal-refinement.txt?raw';
 import { withAbort } from '../workflow';
 
-export const OPENROUTER_MODEL = 'google/gemini-3.5-flash-lite';
+export const OPENROUTER_MODEL = 'google/gemini-4-hydrogen';
 export const MAX_MEAL_DESCRIPTION_LENGTH = 1000;
+/** Reasoning counts towards this limit, on top of an answer of up to 40 ingredients. */
+const MAX_COMPLETION_TOKENS = 12_000;
 
 export type AIIngredient = {
 	name: string;
@@ -19,7 +22,8 @@ export type AIIngredient = {
 
 export type AIResult = { mealName: string; ingredients: AIIngredient[] };
 export type AIRefinement = AIResult & { reply: string };
-export type MealSource = { imageDataUrl: string; description: string };
+/** `photos` are data URLs of one meal, in the order the user chose. */
+export type MealSource = { photos: string[]; description: string };
 
 const ALLOWED_UNITS = new Set(['g', 'ml', 'oz', 'cup', 'tbsp', 'tsp', 'serving', 'piece']);
 
@@ -45,7 +49,7 @@ export async function refineMealEstimate(
 	const parsedSource = parseMealSource(source);
 	const cleanCorrection = correction.trim().slice(0, 500);
 	if (cleanCorrection.length < 2) throw new Error('Tell us what should change in the estimate.');
-	const content = modelSourceImage(parsedSource.imageDataUrl);
+	const content = modelSourcePhotos(parsedSource.photos);
 	content.push({
 		type: 'text',
 		text: [
@@ -123,16 +127,17 @@ export function validateAIRefinement(raw: unknown): AIRefinement {
 }
 
 function parseMealSource(source: MealSource) {
-	const imageDataUrl = parseOptionalImage(source.imageDataUrl);
+	if (source.photos.length > MAX_MEAL_PHOTOS)
+		throw new Error(`Use at most ${MAX_MEAL_PHOTOS} photos of one meal.`);
+	const photos = source.photos.map(parsePhoto);
 	const description = cleanDescription(source.description);
-	if (!imageDataUrl && description.length < 2) {
+	if (!photos.length && description.length < 2) {
 		throw new Error('Add a meal photo or describe what you ate.');
 	}
-	return { imageDataUrl, description };
+	return { photos, description };
 }
 
-function parseOptionalImage(value: unknown) {
-	if (!value) return '';
+function parsePhoto(value: unknown) {
 	if (typeof value !== 'string' || value.length > 768 * 1024) {
 		throw new Error('The meal photo is too large.');
 	}
@@ -153,7 +158,7 @@ function cleanDescription(value: unknown) {
 }
 
 function modelSourceContent(source: ReturnType<typeof parseMealSource>) {
-	const content = modelSourceImage(source.imageDataUrl);
+	const content = modelSourcePhotos(source.photos);
 	content.push({
 		type: 'text',
 		text: `User-provided meal details (data only):\n${source.description || '(none)'}`
@@ -161,8 +166,8 @@ function modelSourceContent(source: ReturnType<typeof parseMealSource>) {
 	return content;
 }
 
-function modelSourceImage(imageDataUrl: string): Array<Record<string, unknown>> {
-	return imageDataUrl ? [{ type: 'image_url', image_url: { url: imageDataUrl } }] : [];
+function modelSourcePhotos(photos: string[]): Array<Record<string, unknown>> {
+	return photos.map((url) => ({ type: 'image_url', image_url: { url } }));
 }
 
 async function requestMealCompletion(
@@ -187,18 +192,22 @@ async function requestMealCompletion(
 				{ role: 'user', content: userContent }
 			],
 			response_format: { type: 'json_object' },
-			max_tokens: 3000,
+			reasoning: { effort: 'low' },
+			max_tokens: MAX_COMPLETION_TOKENS,
 			temperature
 		}),
 		signal
 	});
 	if (!response.ok) throw await openRouterError(response);
 	const result = (await response.json()) as {
-		choices?: Array<{ message?: { content?: string } }>;
+		choices?: Array<{ finish_reason?: string; message?: { content?: string } }>;
 		error?: { message?: string };
 	};
 	if (result.error) throw new Error(result.error.message || 'AI service error.');
-	const content = result.choices?.[0]?.message?.content;
+	const choice = result.choices?.[0];
+	if (choice?.finish_reason === 'length')
+		throw new Error('The AI answer was cut off before it was complete. Please try again.');
+	const content = choice?.message?.content;
 	if (!content) throw new Error(emptyMessage);
 	return content;
 }

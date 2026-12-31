@@ -90,10 +90,16 @@ export type NutritionIngredient = {
 	fatG: number;
 	notes: string;
 };
+/** `thumbnailDataUrl` is empty for photos from before thumbnails were stored. */
+export type NutritionPhoto = {
+	id: string;
+	imageDataUrl: string;
+	thumbnailDataUrl: string;
+};
 export type NutritionMeal = {
 	id: string;
 	name: string;
-	imageDataUrl: string;
+	photos: NutritionPhoto[];
 	ingredients: NutritionIngredient[];
 	totals: NutritionTotals;
 };
@@ -107,8 +113,10 @@ export type NutritionEntry = {
 	meals: NutritionMeal[];
 	totals: NutritionTotals;
 };
+/** The day log has one small `thumbnail` per entry; meals and photos come with the entry itself. */
+export type NutritionLogEntry = Omit<NutritionEntry, 'meals'>;
 export type NutritionLogData = DatedData & {
-	entries: NutritionEntry[];
+	entries: NutritionLogEntry[];
 	totals: NutritionTotals;
 	calorieGoal: number;
 	eatingWindow: Omit<EatingWindowSettings, 'enabled'> | null;

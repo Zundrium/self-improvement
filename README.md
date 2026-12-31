@@ -43,7 +43,7 @@ Profile → Data supports:
 - one automatic backup per day when the app opens or resumes;
 - retention of the five newest exact `self-improvement-backup-*.json` files in that folder.
 
-Folder and file selection use the maintained `@capawesome/capacitor-file-picker` plugin. Google Drive access is handled by the installed Drive document provider. Tracker and backup data is never sent to a custom server. Backup rotation ignores unrelated files. JSON exports and restores share a 25 MiB limit; an oversized export fails before any file is reported as saved.
+Folder and file selection use the maintained `@capawesome/capacitor-file-picker` plugin. Google Drive access is handled by the installed Drive document provider. Tracker and backup data is never sent to a custom server. Backup rotation ignores unrelated files. JSON exports and restores share a 100 MiB limit; an oversized export fails before any file is reported as saved.
 
 ## Local setup
 

@@ -106,6 +106,7 @@ export class LocalAppDatabase extends Dexie {
 	declare nutritionEntries: TypedTables['nutritionEntries'];
 	declare nutritionMedia: TypedTables['nutritionMedia'];
 	declare nutritionMeals: TypedTables['nutritionMeals'];
+	declare nutritionMealPhotos: TypedTables['nutritionMealPhotos'];
 	declare nutritionIngredients: TypedTables['nutritionIngredients'];
 	declare nutritionFastingDates: TypedTables['nutritionFastingDates'];
 	declare meditationSessions: TypedTables['meditationSessions'];
@@ -124,8 +125,9 @@ export class LocalAppDatabase extends Dexie {
 
 	constructor(name = BROWSER_DATABASE_NAME) {
 		super(name);
-		const { choresSessions, stepDaySources, ...versionTwoStores } = DEXIE_STORES;
-		this.version(2).stores(versionTwoStores);
+		const { choresSessions, stepDaySources, nutritionMeals, nutritionMealPhotos, ...unchanged } =
+			DEXIE_STORES;
+		this.version(2).stores({ ...unchanged, nutritionMeals: `${nutritionMeals}, mediaId` });
 		this.version(3)
 			.stores({ choresSessions })
 			.upgrade(async (transaction) => {
@@ -138,6 +140,21 @@ export class LocalAppDatabase extends Dexie {
 				await enabledTrackers.put({ trackerId: 'chores', position });
 			});
 		this.version(4).stores({ stepDaySources });
+		this.version(5)
+			.stores({ nutritionMeals, nutritionMealPhotos })
+			.upgrade(async (transaction) => {
+				const meals = (await transaction.table('nutritionMeals').toArray()) as Array<{
+					id: string;
+					mediaId?: string | null;
+				}>;
+				await transaction
+					.table('nutritionMealPhotos')
+					.bulkAdd(
+						meals.flatMap(({ id: mealId, mediaId }) =>
+							mediaId ? [{ mediaId, mealId, position: 0, thumbnailId: null }] : []
+						)
+					);
+			});
 	}
 }
 
@@ -368,7 +385,7 @@ export class NativeRelationalConnection implements RelationalConnection {
 		await serializeNativeOperation(connection, async () => {
 			try {
 				const media = await this.readTable(connection, 'nutritionMedia');
-				await Promise.all(media.map(({ relativePath }) => removeNativeFile(relativePath)));
+				await removeNativeFiles(media.map(({ relativePath }) => relativePath));
 			} catch {}
 			await connection.delete();
 		});
@@ -795,12 +812,12 @@ async function stageNativeMedia(
 			written.push(entry);
 		}
 	} catch (error) {
-		await Promise.all(written.map((entry) => removeNativeFile(entry.temporaryPath)));
+		await removeNativeFiles(written.map((entry) => entry.temporaryPath));
 		throw error;
 	}
 	return {
 		rollback: async () => {
-			await Promise.all(written.map((entry) => removeNativeFile(entry.temporaryPath)));
+			await removeNativeFiles(written.map((entry) => entry.temporaryPath));
 			for (const entry of written.toReversed()) {
 				if (entry.promoted) await deleteNativeFileIfPresent(entry.item.relativePath);
 				if (entry.originalSecured)
@@ -834,16 +851,12 @@ async function stageNativeMedia(
 			}
 		},
 		cleanup: async (previous: RelationalData['nutritionMedia']) => {
-			await Promise.all(
-				written
-					.filter((entry) => entry.originalSecured)
-					.map((entry) => removeNativeFile(entry.backupPath))
+			await removeNativeFiles(
+				written.filter((entry) => entry.originalSecured).map((entry) => entry.backupPath)
 			);
 			const retained = new Set(media.map(({ relativePath }) => relativePath));
-			await Promise.all(
-				previous
-					.filter((item) => !retained.has(item.relativePath))
-					.map((item) => removeNativeFile(item.relativePath))
+			await removeNativeFiles(
+				previous.map(({ relativePath }) => relativePath).filter((path) => !retained.has(path))
 			);
 		}
 	};
@@ -886,11 +899,13 @@ function emptyMediaStage() {
 	};
 }
 
-async function removeNativeFile(path: string) {
+async function removeNativeFiles(paths: string[]) {
 	const { Directory, Filesystem } = await import('@capacitor/filesystem');
-	try {
-		await Filesystem.deleteFile({ path, directory: Directory.Data });
-	} catch {}
+	await Promise.all(
+		paths.map((path) =>
+			Filesystem.deleteFile({ path, directory: Directory.Data }).catch(() => undefined)
+		)
+	);
 }
 
 export function base64Blob(base64: string, mimeType: string) {

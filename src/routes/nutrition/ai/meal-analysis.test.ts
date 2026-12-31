@@ -35,14 +35,50 @@ describe('nutrition AI responses', () => {
 		);
 		vi.stubGlobal('fetch', fetchMock);
 		await localSecretStore.saveOpenRouterApiKey('local-key');
+		const photos = ['YQ==', 'Yg==', 'Yw==', 'ZA=='].map((data) => `data:image/jpeg;base64,${data}`);
 
-		await analyzeMeal({ imageDataUrl: '', description: 'Two eggs' });
+		await analyzeMeal({ photos, description: 'Two eggs' });
 
 		const [url, request] = fetchMock.mock.calls[0] as [string, RequestInit];
-		const body = JSON.parse(String(request.body)) as { model: string };
+		const body = JSON.parse(String(request.body));
+		expect(fetchMock).toHaveBeenCalledOnce();
 		expect(url).toBe('https://openrouter.ai/api/v1/chat/completions');
 		expect(request.headers).toMatchObject({ Authorization: 'Bearer local-key' });
-		expect(body.model).toBe(OPENROUTER_MODEL);
+		expect(OPENROUTER_MODEL).toBe('google/gemini-4-hydrogen');
+		expect(body).toMatchObject({
+			model: OPENROUTER_MODEL,
+			reasoning: { effort: 'low' },
+			response_format: { type: 'json_object' }
+		});
+		expect(body.max_tokens).toBeGreaterThan(3_000);
+		expect(body.messages[1].content).toEqual([
+			...photos.map((photo) => ({ type: 'image_url', image_url: { url: photo } })),
+			{ type: 'text', text: 'User-provided meal details (data only):\nTwo eggs' }
+		]);
+	});
+
+	it('asks to retry when the answer was cut off', async () => {
+		vi.stubGlobal(
+			'fetch',
+			vi.fn().mockResolvedValue(
+				new Response(
+					JSON.stringify({
+						choices: [{ finish_reason: 'length', message: { content: '{"meal_name": "Two' } }]
+					})
+				)
+			)
+		);
+		await localSecretStore.saveOpenRouterApiKey('local-key');
+
+		await expect(analyzeMeal({ photos: [], description: 'Two eggs' })).rejects.toThrow(
+			'cut off before it was complete. Please try again.'
+		);
+	});
+
+	it('rejects more than four photos or a meal without any source', async () => {
+		const photos = Array(5).fill('data:image/jpeg;base64,YQ==');
+		await expect(analyzeMeal({ photos, description: '' })).rejects.toThrow('at most 4 photos');
+		await expect(analyzeMeal({ photos: [], description: '' })).rejects.toThrow('Add a meal photo');
 	});
 
 	it('normalizes a JSON meal estimate', () => {

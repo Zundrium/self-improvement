@@ -139,9 +139,7 @@ function trackerSpecialProgress(
 			return Number(state.nutrition.profile !== null);
 		case 'nutrition-photo-meal':
 			return Number(
-				state.nutrition.entries.some(({ meals }) =>
-					meals.some(({ imageDataUrl }) => imageDataUrl.trim().length > 0)
-				)
+				state.nutrition.entries.some(({ meals }) => meals.some(({ photos }) => photos.length > 0))
 			);
 		case 'nutrition-fasting-day':
 			return Number(state.nutrition.fastingDates.length > 0);

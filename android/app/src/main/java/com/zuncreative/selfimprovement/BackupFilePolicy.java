@@ -12,6 +12,7 @@ import java.util.regex.Pattern;
 final class BackupFilePolicy {
     static final String PREFIX = "self-improvement-backup-";
     static final int MAX_BACKUPS = 5;
+    static final int MAX_BACKUP_BYTES = 100 * 1024 * 1024;
     private static final DateTimeFormatter TIMESTAMP = DateTimeFormatter
         .ofPattern("uuuu-MM-dd'T'HH-mm-ss-SSS'Z'")
         .withZone(ZoneOffset.UTC);
@@ -38,6 +39,18 @@ final class BackupFilePolicy {
     static Instant createdAt(String name) {
         String timestamp = name.substring(PREFIX.length(), name.length() - ".json".length());
         return LocalDateTime.parse(timestamp, TIMESTAMP).toInstant(ZoneOffset.UTC);
+    }
+
+    /** Counts instead of encoding, which would hold a second copy of a large backup in memory. */
+    static boolean exceedsMaxBytes(String contents) {
+        long bytes = contents.length();
+        for (int index = 0; index < contents.length() && bytes <= MAX_BACKUP_BYTES; index++) {
+            char character = contents.charAt(index);
+            if (character < 0x80) continue;
+            // Each half of a surrogate pair adds one byte: four bytes for two characters.
+            bytes += character < 0x800 || Character.isSurrogate(character) ? 1 : 2;
+        }
+        return bytes > MAX_BACKUP_BYTES;
     }
 
     static List<BackupRecord> excess(List<BackupRecord> records) {

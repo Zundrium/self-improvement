@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { MobileSyncStatus } from '$domain/model';
 import { parseStoredStatus } from '$domain/status';
 import { localDateForInstant } from '$lib/trackers/dates';
+import type { NutritionPhoto } from '$lib/app/model';
 import type { AppTrackerId } from '$lib/trackers/registry';
 import { appTrackers } from '$lib/trackers/registry';
 import {
@@ -26,6 +27,7 @@ import {
 	type RelationalRows,
 	type TableName
 } from './database/schema';
+import { MAX_MEAL_PHOTOS, storedMediaReference, thumbnailMediaId } from './nutrition/model';
 import { STRETCH_ACTIVITY_IDS, STRETCH_DIFFICULTIES, TRACKER_DEFAULTS } from './tracker-settings';
 
 export { LocalAppDatabase } from './database/connection';
@@ -62,13 +64,21 @@ const ingredientSchema = z.object({
 	fatG: z.number().nonnegative(),
 	notes: z.string()
 });
-const mealSchema = z.object({
+const photoSchema = z.object({
 	id: z.string().min(1),
-	name: z.string(),
-	imageDataUrl: z.string().default(''),
-	ingredients: z.array(ingredientSchema),
-	totals: nutritionTotalsSchema
+	imageDataUrl: z.string().min(1),
+	thumbnailDataUrl: z.string().default('')
 });
+const mealSchema = z.preprocess(
+	withPhotoList,
+	z.object({
+		id: z.string().min(1),
+		name: z.string(),
+		photos: z.array(photoSchema).max(MAX_MEAL_PHOTOS).default([]),
+		ingredients: z.array(ingredientSchema),
+		totals: nutritionTotalsSchema
+	})
+);
 const nutritionEntrySchema = z.object({
 	id: z.string().min(1),
 	date,
@@ -330,6 +340,7 @@ const DOMAIN_TABLES: Record<LocalDomain, readonly TableName[]> = {
 		'nutritionEntries',
 		'nutritionMedia',
 		'nutritionMeals',
+		'nutritionMealPhotos',
 		'nutritionIngredients',
 		'nutritionFastingDates'
 	],
@@ -398,6 +409,7 @@ const GAMIFICATION_CHILD_TABLES = new Set<TableName>([
 	'screenTimeApps',
 	'nutritionMedia',
 	'nutritionMeals',
+	'nutritionMealPhotos',
 	'nutritionIngredients'
 ]);
 const GAMIFICATION_TABLES = TABLE_ORDER.filter((table) => table !== 'nativeSyncStatus');
@@ -460,40 +472,48 @@ export class LocalAppStore {
 		return this.serialize(async () => {
 			await this.ensureInitialized();
 			const month = localDate.slice(0, 7);
-			const data = await this.connection.readSnapshot(DOMAIN_TABLES.nutrition, async (read) => {
-				const [monthEntries, progressEntries, monthFasting, progressFasting, profile] =
-					await Promise.all([
-						read('nutritionEntries', {
-							between: { key: 'localDate', lower: `${month}-01`, upper: `${month}-31` }
-						}),
-						read('nutritionEntries', {
-							anyOf: { key: 'localDate', values: [...progressDates] }
-						}),
-						read('nutritionFastingDates', {
-							between: { key: 'localDate', lower: `${month}-01`, upper: `${month}-31` }
-						}),
-						read('nutritionFastingDates', {
-							anyOf: { key: 'localDate', values: [...progressDates] }
-						}),
-						read('nutritionProfile', { equals: { key: 'id', value: 1 } })
-					]);
-				const entries = uniqueRows([...monthEntries, ...progressEntries], ({ id }) => id);
-				const selection = await this.readNutritionSelection(
-					read,
-					entries,
-					true,
-					entries.filter((entry) => entry.localDate === localDate).map(({ id }) => id)
-				);
-				return {
-					...selection,
-					nutritionProfile: profile,
-					nutritionFastingDates: uniqueRows(
-						[...monthFasting, ...progressFasting],
-						({ localDate }) => localDate
-					)
-				};
-			});
-			return relationalDataToState(data, ['nutrition']);
+			const { rows, thumbnails } = await this.connection.readSnapshot(
+				DOMAIN_TABLES.nutrition,
+				async (read) => {
+					const [monthEntries, progressEntries, monthFasting, progressFasting, profile] =
+						await Promise.all([
+							read('nutritionEntries', {
+								between: { key: 'localDate', lower: `${month}-01`, upper: `${month}-31` }
+							}),
+							read('nutritionEntries', {
+								anyOf: { key: 'localDate', values: [...progressDates] }
+							}),
+							read('nutritionFastingDates', {
+								between: { key: 'localDate', lower: `${month}-01`, upper: `${month}-31` }
+							}),
+							read('nutritionFastingDates', {
+								anyOf: { key: 'localDate', values: [...progressDates] }
+							}),
+							read('nutritionProfile', { equals: { key: 'id', value: 1 } })
+						]);
+					const entries = uniqueRows([...monthEntries, ...progressEntries], ({ id }) => id);
+					const thumbnails = await this.readNutritionThumbnails(
+						read,
+						entries.filter((entry) => entry.localDate === localDate).map(({ id }) => id)
+					);
+					return {
+						thumbnails,
+						rows: {
+							nutritionEntries: entries,
+							nutritionProfile: profile,
+							nutritionFastingDates: uniqueRows(
+								[...monthFasting, ...progressFasting],
+								({ localDate }) => localDate
+							)
+						}
+					};
+				}
+			);
+			const state = await relationalDataToState(rows, ['nutrition']);
+			// Decoded after the snapshot: IndexedDB commits while a blob is being read.
+			for (const entry of state.nutrition.entries)
+				if (thumbnails.has(entry.id)) entry.thumbnail = await mediaDataUrl(entry.id, thumbnails);
+			return state;
 		});
 	}
 
@@ -617,7 +637,7 @@ export class LocalAppStore {
 		return this.serialize(async () => {
 			await this.ensureInitialized();
 			const state = await this.readDomainsNow(ALL_LOCAL_DOMAINS);
-			assertResolvedBackupMedia(state);
+			resolveBackupMedia(state);
 			return state;
 		});
 	}
@@ -629,7 +649,7 @@ export class LocalAppStore {
 			await this.connection.write(stateToRelationalData(state, ALL_LOCAL_DOMAINS, true), {
 				replaceMedia: true
 			});
-			return clone(state);
+			return state;
 		});
 	}
 
@@ -751,12 +771,18 @@ export class LocalAppStore {
 		{ nutritionEntryIds }: MutationScope
 	): Promise<Partial<RelationalData>> {
 		if (writeDomains.includes('nutrition') && !nutritionEntryIds)
-			return readTables(read, ['nutritionMedia', 'nutritionMeals', 'nutritionIngredients']);
+			return readTables(read, [
+				'nutritionMedia',
+				'nutritionMeals',
+				'nutritionMealPhotos',
+				'nutritionIngredients'
+			]);
 		const entryIds = new Set(nutritionEntryIds);
 		if (!parents.achievementUnlocks?.some((row) => row.achievementId === PHOTO_ACHIEVEMENT_ID)) {
-			const [photoMeal] = await read('nutritionMeals', {
-				between: { key: 'mediaId', lower: mealMediaId(''), upper: mealMediaId('\uffff') }
-			});
+			const [photo] = await read('nutritionMealPhotos');
+			const [photoMeal] = photo
+				? await read('nutritionMeals', { equals: { key: 'id', value: photo.mealId } })
+				: [];
 			if (photoMeal) entryIds.add(photoMeal.entryId);
 		}
 		const { nutritionEntries: _entries, ...children } = await this.readNutritionSelection(
@@ -777,25 +803,57 @@ export class LocalAppStore {
 		const meals = await read('nutritionMeals', {
 			anyOf: { key: 'entryId', values: [...childEntryIds] }
 		});
-		const mealIds = meals.map(({ id }) => id);
-		const [ingredients, media] = await Promise.all([
-			read('nutritionIngredients', {
-				anyOf: { key: 'mealId', values: mealIds }
-			}),
-			read(
-				'nutritionMedia',
-				{
-					anyOf: { key: 'id', values: meals.flatMap(({ mediaId }) => (mediaId ? [mediaId] : [])) }
-				},
-				{ loadMedia }
-			)
+		const ofMeals: RowQuery = { anyOf: { key: 'mealId', values: meals.map(({ id }) => id) } };
+		const [ingredients, photos] = await Promise.all([
+			read('nutritionIngredients', ofMeals),
+			read('nutritionMealPhotos', ofMeals)
 		]);
+		const mediaIds = photos.flatMap(({ mediaId, thumbnailId }) =>
+			thumbnailId ? [mediaId, thumbnailId] : [mediaId]
+		);
+		const media = await read(
+			'nutritionMedia',
+			{ anyOf: { key: 'id', values: mediaIds } },
+			{ loadMedia }
+		);
 		return {
 			nutritionEntries: entries,
 			nutritionMeals: meals,
+			nutritionMealPhotos: photos,
 			nutritionIngredients: ingredients,
 			nutritionMedia: media
 		};
+	}
+
+	/** Reads one media row per entry: the thumbnail of its first photo, or that photo when it has none. */
+	private async readNutritionThumbnails(read: RelationalRowReader, entryIds: readonly string[]) {
+		const meals = await read('nutritionMeals', {
+			anyOf: { key: 'entryId', values: [...entryIds] }
+		});
+		const photos = groupRows(
+			await read('nutritionMealPhotos', {
+				anyOf: { key: 'mealId', values: meals.map(({ id }) => id) }
+			}),
+			({ mealId }) => mealId
+		);
+		const mediaIds = new Map<string, string>();
+		for (const meal of meals.toSorted(byPosition)) {
+			const [photo] = (photos.get(meal.id) ?? []).toSorted(byPosition);
+			if (photo && !mediaIds.has(meal.entryId))
+				mediaIds.set(meal.entryId, photo.thumbnailId ?? photo.mediaId);
+		}
+		const media = await read(
+			'nutritionMedia',
+			{ anyOf: { key: 'id', values: [...mediaIds.values()] } },
+			{ loadMedia: true }
+		);
+		const readable = new Map(media.filter(({ blob }) => blob).map((item) => [item.id, item]));
+		const thumbnails = new Map<string, RelationalRows['nutritionMedia']>();
+		for (const [entryId, id] of mediaIds) {
+			const item = readable.get(id);
+			if (item) thumbnails.set(entryId, item);
+		}
+		return thumbnails;
 	}
 
 	private updateTableProjection(
@@ -1134,7 +1192,6 @@ function writeNutritionRows(data: RelationalData, state: LocalAppState) {
 			entryId: entry.id,
 			position,
 			name: meal.name,
-			mediaId: meal.imageDataUrl ? mealMediaId(meal.id) : null,
 			calories: meal.totals.calories,
 			proteinG: meal.totals.proteinG,
 			carbsG: meal.totals.carbsG,
@@ -1147,10 +1204,18 @@ function writeNutritionRows(data: RelationalData, state: LocalAppState) {
 			meal.ingredients.map((ingredient, position) => ({ ...ingredient, mealId: meal.id, position }))
 		)
 	);
-	data.nutritionMedia = state.nutrition.entries.flatMap((entry) =>
+	data.nutritionMealPhotos = state.nutrition.entries.flatMap((entry) =>
 		entry.meals.flatMap((meal) =>
-			meal.imageDataUrl ? [mediaRow(meal.id, meal.imageDataUrl, entry.createdAt)] : []
+			meal.photos.map((photo, position) => ({
+				mediaId: photo.id,
+				mealId: meal.id,
+				position,
+				thumbnailId: photo.thumbnailDataUrl ? thumbnailMediaId(photo.id) : null
+			}))
 		)
+	);
+	data.nutritionMedia = state.nutrition.entries.flatMap((entry) =>
+		entry.meals.flatMap((meal) => meal.photos.flatMap((photo) => mediaRows(photo, entry.createdAt)))
 	);
 	data.nutritionFastingDates = state.nutrition.fastingDates.map((localDate) => ({ localDate }));
 }
@@ -1351,6 +1416,7 @@ async function readNutritionRows(state: LocalAppState, data: Partial<RelationalD
 		: null;
 	const meals = groupRows(data.nutritionMeals, ({ entryId }) => entryId);
 	const ingredients = groupRows(data.nutritionIngredients, ({ mealId }) => mealId);
+	const photos = groupRows(data.nutritionMealPhotos, ({ mealId }) => mealId);
 	const media = new Map((data.nutritionMedia ?? []).map((item) => [item.id, item]));
 	state.nutrition.entries = await Promise.all(
 		(data.nutritionEntries ?? []).map(async (entry) => ({
@@ -1362,17 +1428,23 @@ async function readNutritionRows(state: LocalAppState, data: Partial<RelationalD
 			thumbnail: '',
 			totals: rowTotals(entry),
 			meals: await Promise.all(
-				(meals.get(entry.id) ?? [])
-					.toSorted((a, b) => a.position - b.position)
-					.map(async (meal) => ({
-						id: meal.id,
-						name: meal.name,
-						imageDataUrl: await mediaDataUrl(meal.mediaId ? media.get(meal.mediaId) : undefined),
-						totals: rowTotals(meal),
-						ingredients: (ingredients.get(meal.id) ?? [])
-							.toSorted((a, b) => a.position - b.position)
-							.map(({ mealId: _mealId, position: _position, ...ingredient }) => ingredient)
-					}))
+				(meals.get(entry.id) ?? []).toSorted(byPosition).map(async (meal) => ({
+					id: meal.id,
+					name: meal.name,
+					photos: await Promise.all(
+						(photos.get(meal.id) ?? []).toSorted(byPosition).map(async (photo) => ({
+							id: photo.mediaId,
+							imageDataUrl: await mediaDataUrl(photo.mediaId, media),
+							thumbnailDataUrl: photo.thumbnailId
+								? await mediaDataUrl(photo.thumbnailId, media)
+								: ''
+						}))
+					),
+					totals: rowTotals(meal),
+					ingredients: (ingredients.get(meal.id) ?? [])
+						.toSorted(byPosition)
+						.map(({ mealId: _mealId, position: _position, ...ingredient }) => ingredient)
+				}))
 			)
 		}))
 	);
@@ -1465,13 +1537,17 @@ function rowTotals(row: {
 		count: row.ingredientCount
 	};
 }
+function mediaRows(photo: NutritionPhoto, createdAt: string) {
+	const image = mediaRow(photo.id, photo.imageDataUrl, createdAt);
+	if (!photo.thumbnailDataUrl) return [image];
+	return [image, mediaRow(thumbnailMediaId(photo.id), photo.thumbnailDataUrl, createdAt)];
+}
 function mediaRow(
-	mealId: string,
+	id: string,
 	imageDataUrl: string,
 	createdAt: string
 ): RelationalRows['nutritionMedia'] {
-	const id = mealMediaId(mealId);
-	if (imageDataUrl === `stored-media:${id}`) {
+	if (imageDataUrl === storedMediaReference(id)) {
 		return {
 			id,
 			mimeType: 'image/jpeg',
@@ -1486,7 +1562,7 @@ function mediaRow(
 		id,
 		mimeType: parsed.type,
 		byteSize: parsed.blob.size,
-		relativePath: `nutrition/${mealMediaId(mealId)}-${mediaHash(imageDataUrl)}.${mediaExtension(parsed.type)}`,
+		relativePath: `nutrition/${id}-${mediaHash(imageDataUrl)}.${mediaExtension(parsed.type)}`,
 		createdAt,
 		blob: parsed.blob
 	};
@@ -1497,18 +1573,24 @@ function parseDataUrl(value: string) {
 	return { type: match[1], blob: base64Blob(match[2], match[1]) };
 }
 
-function assertResolvedBackupMedia(state: LocalAppState) {
-	for (const entry of state.nutrition.entries) {
-		for (const meal of entry.meals) {
-			if (meal.imageDataUrl.startsWith('stored-media:'))
-				throw new Error('A nutrition photo could not be read. Please retry the backup.');
-		}
+/** An unreadable photo stops the backup; an unreadable thumbnail is only left out. */
+function resolveBackupMedia(state: LocalAppState) {
+	for (const photo of state.nutrition.entries.flatMap(({ meals }) =>
+		meals.flatMap(({ photos }) => photos)
+	)) {
+		if (photo.imageDataUrl === storedMediaReference(photo.id))
+			throw new Error('A nutrition photo could not be read. Please retry the backup.');
+		if (photo.thumbnailDataUrl === storedMediaReference(thumbnailMediaId(photo.id)))
+			photo.thumbnailDataUrl = '';
 	}
 }
-async function mediaDataUrl(media: RelationalRows['nutritionMedia'] | undefined) {
-	if (!media) return '';
-	if (!media.blob) return `stored-media:${media.id}`;
-	return `data:${media.mimeType};base64,${await blobBase64(media.blob)}`;
+async function mediaDataUrl(
+	id: string,
+	media: ReadonlyMap<string, RelationalRows['nutritionMedia']>
+) {
+	const { blob, mimeType } = media.get(id) ?? {};
+	if (!blob) return storedMediaReference(id);
+	return `data:${mimeType};base64,${await blobBase64(blob)}`;
 }
 function mediaExtension(mimeType: string) {
 	return mimeType === 'image/png' ? 'png' : mimeType === 'image/webp' ? 'webp' : 'jpg';
@@ -1521,8 +1603,11 @@ function mediaHash(value: string) {
 	}
 	return (hash >>> 0).toString(16);
 }
-function mealMediaId(mealId: string) {
-	return `meal-${mealId}`;
+/** Backups from before several photos have one `imageDataUrl`, stored under this same media id. */
+function withPhotoList(meal: unknown) {
+	if (!meal || typeof meal !== 'object' || 'photos' in meal) return meal;
+	const { id, imageDataUrl } = meal as { id?: unknown; imageDataUrl?: unknown };
+	return imageDataUrl ? { ...meal, photos: [{ id: `meal-${id}`, imageDataUrl }] } : meal;
 }
 function breathingId(localDate: string, startedAt: number) {
 	return `${localDate}-${startedAt}`;
@@ -1554,6 +1639,9 @@ function uniqueRows<T>(rows: T[], key: (row: T) => string) {
 function profileCreatedAt(data: Partial<RelationalData>) {
 	const value = data.profile?.[0]?.createdAt;
 	return value ? new Date(value) : new Date();
+}
+function byPosition(left: { position: number }, right: { position: number }) {
+	return left.position - right.position;
 }
 function byDate(left: { date: string }, right: { date: string }) {
 	return left.date.localeCompare(right.date);

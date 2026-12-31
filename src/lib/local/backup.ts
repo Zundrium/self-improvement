@@ -9,7 +9,7 @@ import {
 export const BACKUP_ENVELOPE_VERSION = 2 as const;
 export const BACKUP_INTERVAL_MS = 24 * 60 * 60 * 1_000;
 export const BACKUP_FILE_PREFIX = 'self-improvement-backup-';
-export const BACKUP_MAX_BYTES = 25 * 1_024 * 1_024;
+export const BACKUP_MAX_BYTES = 100 * 1_024 * 1_024;
 
 const envelopeSchema = z.strictObject({
 	version: z.literal(BACKUP_ENVELOPE_VERSION),
@@ -81,8 +81,20 @@ function backupVersion(input: unknown) {
 }
 
 function assertBackupSize(serialized: string) {
-	if (new TextEncoder().encode(serialized).byteLength > BACKUP_MAX_BYTES)
+	if (exceedsUtf8Size(serialized, BACKUP_MAX_BYTES))
 		throw new Error('The backup is too large to export or restore.');
+}
+
+/** Counts instead of encoding, which would hold a second copy of a large backup in memory. */
+function exceedsUtf8Size(value: string, maximum: number) {
+	let bytes = value.length;
+	for (let index = 0; index < value.length && bytes <= maximum; index += 1) {
+		const code = value.charCodeAt(index);
+		if (code < 0x80) continue;
+		// Each half of a surrogate pair adds one byte: four bytes for two code units.
+		bytes += code < 0x800 || (code >= 0xd800 && code <= 0xdfff) ? 1 : 2;
+	}
+	return bytes > maximum;
 }
 
 function validateBackupRelationships(state: LocalAppState) {
@@ -108,13 +120,19 @@ function validateBackupRelationships(state: LocalAppState) {
 		'steps source'
 	);
 	uniqueIds(state.nutrition.fastingDates, 'nutrition fasting date');
-	for (const meal of meals) {
-		if (
-			meal.imageDataUrl &&
-			!/^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(meal.imageDataUrl)
-		)
-			throw new Error(`Invalid nutrition media for meal ${meal.id}.`);
+	const photos = meals.flatMap(({ photos }) => photos);
+	uniqueIds(
+		photos.map(({ id }) => id),
+		'nutrition photo'
+	);
+	for (const { id, imageDataUrl, thumbnailDataUrl } of photos) {
+		if (!isImageDataUrl(imageDataUrl) || (thumbnailDataUrl && !isImageDataUrl(thumbnailDataUrl)))
+			throw new Error(`Invalid nutrition media for photo ${id}.`);
 	}
+}
+
+function isImageDataUrl(value: string) {
+	return /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(value);
 }
 
 function uniqueIds(values: readonly string[], label: string) {

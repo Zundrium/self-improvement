@@ -35,6 +35,18 @@ describe('backup envelope', () => {
 		backup.state.nutrition.entries[0].notes = 'x'.repeat(BACKUP_MAX_BYTES);
 		expect(() => serializeBackupEnvelope(backup)).toThrow('too large to export or restore');
 	});
+	it('accepts 100 MiB of encoded JSON and counts multi-byte characters', () => {
+		expect(BACKUP_MAX_BYTES).toBe(100 * 1_024 * 1_024);
+		const backup = envelope();
+		backup.state.user.name = '€😀é';
+		const overhead = new TextEncoder().encode(serializeBackupEnvelope(backup)).byteLength;
+		const padded = (bytes: number) => `${serializeBackupEnvelope(backup)}${' '.repeat(bytes)}`;
+
+		expect(parseBackupJson(padded(BACKUP_MAX_BYTES - overhead)).state.user.name).toBe('€😀é');
+		expect(() => parseBackupJson(padded(BACKUP_MAX_BYTES - overhead + 1))).toThrow(
+			'too large to export or restore'
+		);
+	});
 	it('validates the v2 envelope and nested relational export model', () => {
 		expect(validateBackupEnvelope(envelope())).toEqual(envelope());
 		expect(() =>
@@ -74,7 +86,13 @@ describe('backup envelope', () => {
 		const imageDataUrl = 'data:image/jpeg;base64,YQ==';
 		const entry = createNutritionEntry({
 			date: '2026-03-21',
-			meals: [{ name: 'Lunch', imageDataUrl, ingredients: [{ name: 'Rice', calories: 300 }] }]
+			meals: [
+				{
+					name: 'Lunch',
+					photos: [{ imageDataUrl }],
+					ingredients: [{ name: 'Rice', calories: 300 }]
+				}
+			]
 		});
 		entry.thumbnail = imageDataUrl;
 		backup.state.nutrition.entries = [entry];
@@ -83,8 +101,37 @@ describe('backup envelope', () => {
 
 		expect(restored.state.nutrition.entries[0]).toMatchObject({
 			thumbnail: '',
-			meals: [{ imageDataUrl }]
+			meals: [{ photos: [{ imageDataUrl }] }]
 		});
+	});
+
+	it('turns the single photo of an older backup into the first photo of its meal', () => {
+		const imageDataUrl = 'data:image/jpeg;base64,YQ==';
+		const backup = JSON.parse(JSON.stringify(envelope()));
+		const [entry] = [
+			createNutritionEntry({
+				date: '2026-03-21',
+				meals: [
+					{ name: 'With photo', ingredients: [{ name: 'Rice', calories: 1 }] },
+					{ name: 'Without photo', ingredients: [{ name: 'Rice', calories: 1 }] }
+				]
+			})
+		];
+		backup.state.nutrition.entries = [
+			{
+				...entry,
+				meals: entry.meals.map(({ photos: _photos, ...meal }, index) => ({
+					...meal,
+					imageDataUrl: index ? '' : imageDataUrl
+				}))
+			}
+		];
+
+		const [first, second] = parseBackupJson(JSON.stringify(backup)).state.nutrition.entries[0]
+			.meals;
+
+		expect(first.photos).toEqual([{ id: `meal-${first.id}`, imageDataUrl, thumbnailDataUrl: '' }]);
+		expect(second.photos).toEqual([]);
 	});
 
 	it('rejects duplicate nested identities and unresolved media references', () => {
@@ -97,7 +144,9 @@ describe('backup envelope', () => {
 		expect(() => validateBackupEnvelope(backup)).toThrow('Duplicate nutrition entry identity');
 
 		backup.state.nutrition.entries = [entry];
-		entry.meals[0].imageDataUrl = `stored-media:meal-${entry.meals[0].id}`;
+		entry.meals[0].photos = [
+			{ id: 'photo', imageDataUrl: 'stored-media:photo', thumbnailDataUrl: '' }
+		];
 		expect(() => validateBackupEnvelope(backup)).toThrow('Invalid nutrition media');
 	});
 

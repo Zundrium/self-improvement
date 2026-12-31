@@ -419,7 +419,7 @@ describe('local app service', () => {
 		});
 
 		expect(result.entry).toMatchObject({ name: 'Lunch', notes: 'At home', thumbnail: '' });
-		expect(result.entry.meals[0].imageDataUrl).toBe('');
+		expect(result.entry.meals[0].photos).toEqual([]);
 		expect(result.entry.totals.calories).toBe(300);
 	});
 
@@ -439,12 +439,18 @@ describe('local app service', () => {
 				time: '12:00',
 				timeZoneOffset: 0,
 				name: 'Lunch',
-				meals: [{ name: 'Lunch', imageDataUrl, ingredients: [{ name: 'Rice', calories: 300 }] }]
+				meals: [
+					{
+						name: 'Lunch',
+						photos: [{ imageDataUrl }],
+						ingredients: [{ name: 'Rice', calories: 300 }]
+					}
+				]
 			})
 		});
 
 		expect(result.entry.thumbnail).toBe('');
-		expect(result.entry.meals[0].imageDataUrl).toBe(imageDataUrl);
+		expect(result.entry.meals[0].photos).toMatchObject([{ imageDataUrl }]);
 	});
 
 	it('rejects empty nutrition entries and future entry edits', async () => {

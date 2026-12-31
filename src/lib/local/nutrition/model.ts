@@ -1,3 +1,14 @@
+export const MAX_MEAL_PHOTOS = 4;
+
+/** Stands in for the bytes of a stored photo that were not read. */
+export function storedMediaReference(mediaId: string) {
+	return `stored-media:${mediaId}`;
+}
+
+export function thumbnailMediaId(photoId: string) {
+	return `${photoId}-thumbnail`;
+}
+
 export type ActivityLevel = 'sedentary' | 'light' | 'moderate' | 'active' | 'very_active';
 const activityMultipliers: Record<ActivityLevel, number> = {
 	sedentary: 1.2,

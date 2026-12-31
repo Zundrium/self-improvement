@@ -1,7 +1,14 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { LocalAppDatabase, LocalAppStore, createDefaultAppState } from '$lib/local/state';
 
-it('reads nutrition photos through indexed day and entry snapshots', async () => {
+it('reads nutrition photos through indexed day and entry snapshots when blobs decode slowly', async () => {
+	const arrayBuffer = Blob.prototype.arrayBuffer;
+	const slowRead = vi.spyOn(Blob.prototype, 'arrayBuffer').mockImplementation(async function (
+		this: Blob
+	) {
+		await new Promise((resolve) => setTimeout(resolve, 100));
+		return arrayBuffer.call(this);
+	});
 	const store = new LocalAppStore(
 		new LocalAppDatabase(`photo-review-${crypto.randomUUID()}`),
 		null
@@ -9,6 +16,7 @@ it('reads nutrition photos through indexed day and entry snapshots', async () =>
 	const state = createDefaultAppState();
 	const totals = { calories: 1, proteinG: 0, carbsG: 0, fatG: 0, count: 1 };
 	const imageDataUrl = `data:image/jpeg;base64,${btoa('a'.repeat(500_000))}`;
+	const thumbnailDataUrl = `data:image/jpeg;base64,${btoa('small')}`;
 	state.nutrition.entries.push({
 		id: 'entry',
 		date: '2026-03-20',
@@ -21,7 +29,7 @@ it('reads nutrition photos through indexed day and entry snapshots', async () =>
 			{
 				id: 'meal',
 				name: 'Lunch',
-				imageDataUrl,
+				photos: [{ id: 'photo', imageDataUrl, thumbnailDataUrl }],
 				totals,
 				ingredients: [
 					{
@@ -42,10 +50,14 @@ it('reads nutrition photos through indexed day and entry snapshots', async () =>
 	try {
 		await store.replaceState(state);
 		const entry = await store.readNutritionEntry('entry');
-		expect(entry.nutrition.entries[0].meals[0].imageDataUrl).toBe(imageDataUrl);
+		expect(entry.nutrition.entries[0].meals[0].photos).toEqual([
+			{ id: 'photo', imageDataUrl, thumbnailDataUrl }
+		]);
 		const day = await store.readNutritionDay('2026-03-20', ['2026-03-20']);
-		expect(day.nutrition.entries[0].meals[0].imageDataUrl).toBe(imageDataUrl);
+		expect(day.nutrition.entries[0]).toMatchObject({ thumbnail: thumbnailDataUrl, meals: [] });
+		expect(slowRead).toHaveBeenCalled();
 	} finally {
+		slowRead.mockRestore();
 		await store.deleteDatabase();
 	}
 });

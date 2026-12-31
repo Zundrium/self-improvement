@@ -72,7 +72,7 @@ async function refineMeal(mealId: string) {
 	const request = lifetime.begin();
 	try {
 		const revision = await refineMealEstimate(
-			{ imageDataUrl: currentMeal.imageDataUrl, description: '' },
+			{ photos: currentMeal.photos.map((photo) => photo.imageDataUrl), description: '' },
 			{ mealName: currentMeal.name, ingredients: currentMeal.ingredients },
 			correction,
 			request.signal
@@ -121,7 +121,7 @@ function addMeal() {
 		{
 			id: crypto.randomUUID(),
 			name: 'Meal',
-			imageDataUrl: '',
+			photos: [],
 			ingredients: [newIngredient()]
 		}
 	];
@@ -253,9 +253,9 @@ function totalMeals(items: EditableMeal[]) {
 			{@const mealTotals = totalIngredients(meal.ingredients)}
 			<div class="space-y-5 py-3 sm:py-4">
 				<div class="flex gap-4">
-					{#if meal.imageDataUrl}
+					{#if meal.photos.length}
 						<img
-							src={meal.imageDataUrl}
+							src={meal.photos[0].imageDataUrl}
 							alt=""
 							class="size-20 shrink-0 rounded-3xl object-cover sm:size-24"
 						/>
@@ -288,7 +288,7 @@ function totalMeals(items: EditableMeal[]) {
 						</div>
 					</div>
 				</div>
-				{#if meal.imageDataUrl && aiRefinement}
+				{#if meal.photos.length && aiRefinement}
 					<Card class="gap-4">
 						<div class="flex gap-3">
 							<span

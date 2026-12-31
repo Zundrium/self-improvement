@@ -33,6 +33,15 @@ public class BackupFilePolicyTest {
         assertEquals(List.of("uri-1", "uri-0"), uris(excess));
     }
 
+    @Test
+    public void limitsBackupsToOneHundredMebibytesOfUtf8() {
+        assertEquals(100 * 1024 * 1024, BackupFilePolicy.MAX_BACKUP_BYTES);
+        String half = new String(new char[BackupFilePolicy.MAX_BACKUP_BYTES / 2]).replace('\0', '\u00e9');
+
+        assertFalse(BackupFilePolicy.exceedsMaxBytes(half));
+        assertTrue(BackupFilePolicy.exceedsMaxBytes(half + "x"));
+    }
+
     private List<BackupRecord> records(int count) {
         List<BackupRecord> records = new ArrayList<>();
         for (int index = 0; index < count; index++) {

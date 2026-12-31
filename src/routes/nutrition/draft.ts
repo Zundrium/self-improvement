@@ -1,4 +1,4 @@
-import type { NutritionEntry } from '$lib/api-types';
+import type { NutritionEntry, NutritionPhoto } from '$lib/api-types';
 import { submittedSnapshot } from '$lib/forms/draft';
 
 export type EditableIngredient = {
@@ -16,7 +16,7 @@ export type EditableIngredient = {
 export type EditableMeal = {
 	id: string;
 	name: string;
-	imageDataUrl: string;
+	photos: NutritionPhoto[];
 	ingredients: EditableIngredient[];
 };
 
@@ -50,7 +50,7 @@ export function newEntryDraft(date: string): EntryDraft {
 			{
 				id: crypto.randomUUID(),
 				name: 'Meal',
-				imageDataUrl: '',
+				photos: [],
 				ingredients: [
 					{
 						id: crypto.randomUUID(),

@@ -457,7 +457,9 @@ function photoNutritionEntry(date: string): LocalAppState['nutrition']['entries'
 			{
 				id: 'photo-meal',
 				name: 'Meal',
-				imageDataUrl: 'data:image/jpeg;base64,YQ==',
+				photos: [
+					{ id: 'photo', imageDataUrl: 'data:image/jpeg;base64,YQ==', thumbnailDataUrl: '' }
+				],
 				ingredients: [],
 				totals
 			}

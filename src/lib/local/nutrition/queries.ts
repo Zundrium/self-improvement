@@ -24,7 +24,8 @@ export async function log(
 	if (!profile) throw context.fail(409, 'Nutrition setup required.');
 	const entries = state.nutrition.entries
 		.filter((entry) => entry.date === date)
-		.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+		.sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+		.map(({ meals: _meals, ...entry }) => entry);
 	return {
 		date,
 		today: context.today,

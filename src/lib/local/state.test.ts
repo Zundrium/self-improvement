@@ -59,6 +59,7 @@ describe('relational local app state', () => {
 		const {
 			choresSessions: _choresSessions,
 			stepDaySources: _stepDaySources,
+			nutritionMealPhotos: _nutritionMealPhotos,
 			...versionTwoStores
 		} = DEXIE_STORES;
 		legacy.version(2).stores(versionTwoStores);
@@ -83,7 +84,11 @@ describe('relational local app state', () => {
 	it('migrates v3 browser data to step sources without losing data', async () => {
 		const name = databaseName();
 		const legacy = new Dexie(name);
-		const { stepDaySources: _stepDaySources, ...versionThreeStores } = DEXIE_STORES;
+		const {
+			stepDaySources: _stepDaySources,
+			nutritionMealPhotos: _nutritionMealPhotos,
+			...versionThreeStores
+		} = DEXIE_STORES;
 		legacy.version(3).stores(versionThreeStores);
 		await legacy.table('profile').put({
 			id: 1,
@@ -108,6 +113,53 @@ describe('relational local app state', () => {
 			sourceId: null,
 			days: [migratedStepDay]
 		});
+	});
+
+	it('migrates v4 browser data so every single photo is the first of its meal', async () => {
+		const name = databaseName();
+		const legacy = new Dexie(name);
+		const { nutritionMealPhotos: _nutritionMealPhotos, ...versionFourStores } = DEXIE_STORES;
+		legacy.version(4).stores({
+			...versionFourStores,
+			nutritionMeals: 'id, [entryId+position], entryId, mediaId'
+		});
+		const totals = { calories: 1, proteinG: 0, carbsG: 0, fatG: 0, ingredientCount: 0 };
+		const createdAt = '2026-03-20T12:00:00.000Z';
+		await legacy.table('profile').put({ id: 1, name: 'Existing user', createdAt });
+		await legacy.table('nutritionEntries').put({
+			id: 'entry',
+			localDate: '2026-03-20',
+			name: 'Lunch',
+			notes: '',
+			createdAt,
+			...totals
+		});
+		const media = {
+			id: 'meal-first',
+			mimeType: 'image/jpeg',
+			byteSize: 1,
+			relativePath: 'nutrition/meal-first-abc.jpg',
+			createdAt,
+			blob: new Blob(['a'], { type: 'image/jpeg' })
+		};
+		await legacy.table('nutritionMedia').put(media);
+		const meal = { entryId: 'entry', name: 'Meal', ...totals };
+		await legacy.table('nutritionMeals').bulkPut([
+			{ ...meal, id: 'first', position: 0, mediaId: 'meal-first' },
+			{ ...meal, id: 'second', position: 1, mediaId: null }
+		]);
+		legacy.close();
+		const store = trackedStore(name);
+
+		const { meals } = (await store.readNutritionEntry('entry')).nutrition.entries[0];
+
+		expect(meals.map(({ photos }) => photos)).toEqual([
+			[{ id: 'meal-first', imageDataUrl: 'data:image/jpeg;base64,YQ==', thumbnailDataUrl: '' }],
+			[]
+		]);
+		expect(await new LocalAppDatabase(name).nutritionMedia.toArray()).toMatchObject([
+			{ id: media.id, relativePath: media.relativePath, byteSize: 1 }
+		]);
 	});
 
 	it('persists concurrent mutations in normalized Dexie tables', async () => {
@@ -151,7 +203,9 @@ describe('relational local app state', () => {
 				{
 					id: 'meal',
 					name: 'Lunch',
-					imageDataUrl: 'data:image/jpeg;base64,YQ==',
+					photos: [
+						{ id: 'photo', imageDataUrl: 'data:image/jpeg;base64,YQ==', thumbnailDataUrl: '' }
+					],
 					totals: { calories: 1, proteinG: 0, carbsG: 0, fatG: 0, count: 1 },
 					ingredients: [
 						{
@@ -172,10 +226,10 @@ describe('relational local app state', () => {
 
 		await store.replaceState(state);
 
-		expect((await database.nutritionMedia.get('meal-meal'))?.blob).toBeInstanceOf(Blob);
+		expect((await database.nutritionMedia.get('photo'))?.blob).toBeInstanceOf(Blob);
 		expect(await database.nutritionEntries.get('entry')).not.toHaveProperty('document');
 		expect(
-			(await store.readDomains(['nutrition'])).nutrition.entries[0].meals[0].imageDataUrl
+			(await store.readDomains(['nutrition'])).nutrition.entries[0].meals[0].photos[0].imageDataUrl
 		).toBe('data:image/jpeg;base64,YQ==');
 	});
 
@@ -186,14 +240,14 @@ describe('relational local app state', () => {
 		stores.push(store);
 		const state = nutritionState('data:image/jpeg;base64,aGVsbG8=');
 		await store.replaceState(state);
-		const original = await database.nutritionMedia.get('meal-meal');
-		await database.nutritionMedia.update('meal-meal', { blob: undefined });
+		const original = await database.nutritionMedia.get('photo');
+		await database.nutritionMedia.update('photo', { blob: undefined });
 
 		await store.updateDomains(['nutrition'], (draft) => {
 			draft.nutrition.entries[0].notes = 'Metadata only';
 		});
 
-		const retained = await database.nutritionMedia.get('meal-meal');
+		const retained = await database.nutritionMedia.get('photo');
 		expect(retained).toMatchObject({
 			relativePath: original?.relativePath,
 			byteSize: 5
@@ -444,7 +498,15 @@ function nutritionState(imageDataUrl: string) {
 		createdAt: state.updatedAt,
 		thumbnail: '',
 		totals,
-		meals: [{ id: 'meal', name: 'Meal', imageDataUrl, ingredients: [], totals }]
+		meals: [
+			{
+				id: 'meal',
+				name: 'Meal',
+				photos: [{ id: 'photo', imageDataUrl, thumbnailDataUrl: '' }],
+				ingredients: [],
+				totals
+			}
+		]
 	});
 	return state;
 }

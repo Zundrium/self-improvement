@@ -94,6 +94,47 @@ describe('native SQLite integration', () => {
 		});
 		sqlite.close();
 	});
+
+	it('migrates v4 databases so every single photo is the first of its meal', async () => {
+		const sqlite = new DatabaseSync(':memory:');
+		sqlite.exec(readFileSync(new URL('./fixtures/sqlite-v4.sql', import.meta.url), 'utf8'));
+		sqlite.exec(`
+			INSERT INTO profile (id, name, created_at)
+			VALUES (1, 'Existing user', '2026-03-20T12:00:00.000Z');
+			INSERT INTO nutrition_entries VALUES ('entry', '2026-03-20', 'Lunch', '', '2026-03-20T12:00:00.000Z', 1, 0, 0, 0, 1);
+			INSERT INTO nutrition_media VALUES ('meal-first', 'image/jpeg', 5, 'nutrition/meal-first-abc.jpg', '2026-03-20T12:00:00.000Z');
+			INSERT INTO nutrition_meals VALUES ('first', 'entry', 0, 'With photo', 'meal-first', 1, 0, 0, 0, 1);
+			INSERT INTO nutrition_meals VALUES ('second', 'entry', 1, 'Without photo', NULL, 0, 0, 0, 0, 0);
+			INSERT INTO nutrition_ingredients VALUES ('ingredient', 'first', 0, 'Rice', 1, 'serving', 1, 0, 0, 0, '');
+		`);
+		const media = sqlite.prepare('SELECT * FROM nutrition_media').all();
+		const database = new LocalAppDatabase(`native-migration-${crypto.randomUUID()}`);
+		databases.push(database);
+		const store = new LocalAppStore(database, async () => nativeConnection(sqlite));
+
+		await store.updateDomains(['nutrition'], (state) => {
+			state.nutrition.entries[0].notes = 'Edited';
+		});
+		const { entries } = (await store.readDomains(['nutrition'], 'reference')).nutrition;
+
+		expect(entries[0]).toMatchObject({
+			notes: 'Edited',
+			meals: [
+				{
+					photos: [
+						{ id: 'meal-first', imageDataUrl: 'stored-media:meal-first', thumbnailDataUrl: '' }
+					],
+					ingredients: [{ id: 'ingredient' }]
+				},
+				{ photos: [] }
+			]
+		});
+		expect(sqlite.prepare('SELECT * FROM nutrition_media').all()).toEqual(media);
+		expect(sqlite.prepare('PRAGMA user_version;').get()).toEqual({
+			user_version: SQLITE_SCHEMA_VERSION
+		});
+		sqlite.close();
+	});
 });
 
 function nativeConnection(database: DatabaseSync): NativeAppStateConnection {

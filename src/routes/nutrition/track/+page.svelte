@@ -17,7 +17,6 @@ import {
 	X
 } from '@lucide/svelte';
 import { onDestroy, onMount, tick } from 'svelte';
-import { SvelteSet } from 'svelte/reactivity';
 import { goto } from '$app/navigation';
 import { resolve } from '$app/paths';
 import { localOperation } from '$lib/api';
@@ -32,7 +31,6 @@ import { Spinner } from '$lib/components/ui/spinner';
 import { Textarea } from '$lib/components/ui/textarea';
 import { toast } from '$lib/components/ui/toast';
 import WorkflowHeader from '$lib/components/forms/WorkflowHeader.svelte';
-import { MAX_NUTRITION_IMAGE_DATA_URL_LENGTH } from '$lib/local/nutrition';
 import { localSecretStore } from '$lib/local/secrets';
 import {
 	type AIResult,
@@ -41,7 +39,8 @@ import {
 	analyzeMeal as requestMealAnalysis
 } from '../ai/meal-analysis';
 import type { PageProps } from './$types';
-import { cameraVideoConstraints, createCameraStartup, decodeGalleryImage } from './camera';
+import { cameraVideoConstraints, createCameraStartup } from './camera';
+import { encodePhoto, encodePhotoFile, type EncodedPhoto } from './photo-encoding';
 import EntryEditor from '../components/entryEditor.svelte';
 import { draftFingerprint, newEntryDraft, snapshotDraft } from '../draft';
 import { RequestLifetime, requestError as describeRequestError, withAbort } from '../workflow';
@@ -66,7 +65,6 @@ type Phase =
 type CameraState = 'opening' | 'ready' | 'error';
 type MealEstimate = AIResult;
 
-const MAX_IMAGE_LENGTH = MAX_NUTRITION_IMAGE_DATA_URL_LENGTH;
 const MAX_DESCRIPTION_LENGTH = MAX_MEAL_DESCRIPTION_LENGTH;
 const SUPPORTED_IMAGE_TYPES = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
 let phase = $state<Phase>('checking');
@@ -77,7 +75,8 @@ let video = $state<HTMLVideoElement | null>(null);
 let fileInput = $state<HTMLInputElement | null>(null);
 let descriptionInput = $state<HTMLTextAreaElement | null>(null);
 let correctionInput = $state<HTMLTextAreaElement | null>(null);
-let selectedImage = $state('');
+let selectedPhoto = $state.raw<EncodedPhoto | null>(null);
+const selectedImage = $derived(selectedPhoto?.analysisDataUrl ?? '');
 let mealDescription = $state('');
 let estimate = $state<MealEstimate | null>(null);
 let correction = $state('');
@@ -156,8 +155,8 @@ async function switchCamera() {
 async function takePhoto() {
 	if (cameraState !== 'ready' || processingPhoto) return;
 	try {
-		const photo = encodeImage(video, video?.videoWidth ?? 0, video?.videoHeight ?? 0);
-		await acceptPhoto(photo);
+		if (!video?.videoWidth) throw new Error('Wait for the camera to focus, then try again.');
+		await acceptPhoto(encodePhoto(video, video.videoWidth, video.videoHeight));
 	} catch (cause) {
 		toast.error('Could not capture the photo', {
 			description: cause instanceof Error ? cause.message : 'Try again or choose a photo.'
@@ -183,8 +182,7 @@ async function choosePhoto(event: Event) {
 
 	processingPhoto = true;
 	try {
-		const photo = await compressFile(file);
-		await acceptPhoto(photo);
+		await acceptPhoto(await encodePhotoFile(file));
 	} catch (cause) {
 		toast.error('Could not use that photo', {
 			description: cause instanceof Error ? cause.message : 'Choose a different photo.'
@@ -194,9 +192,8 @@ async function choosePhoto(event: Event) {
 	}
 }
 
-async function acceptPhoto(photo: string) {
-	if (!photo) throw new Error('The photo was empty.');
-	selectedImage = photo;
+async function acceptPhoto(photo: EncodedPhoto) {
+	selectedPhoto = photo;
 	mealDescription = '';
 	resetEstimate();
 	stopCamera();
@@ -205,7 +202,7 @@ async function acceptPhoto(photo: string) {
 
 async function openDescription() {
 	stopCamera();
-	selectedImage = '';
+	selectedPhoto = null;
 	resetEstimate();
 	phase = 'description';
 	await tick();
@@ -239,7 +236,7 @@ async function analyzeMeal() {
 }
 
 function retakePhoto() {
-	selectedImage = '';
+	selectedPhoto = null;
 	mealDescription = '';
 	resetEstimate();
 	phase = 'photo';
@@ -258,7 +255,7 @@ function resetEstimate() {
 }
 
 function mealSource() {
-	return { imageDataUrl: selectedImage, description: mealDescription };
+	return { photos: selectedImage ? [selectedImage] : [], description: mealDescription };
 }
 
 async function openCorrection() {
@@ -309,7 +306,18 @@ async function confirmMeal() {
 		name: estimate.mealName,
 		notes: '',
 		meals: [
-			{ name: estimate.mealName, imageDataUrl: selectedImage, ingredients: estimate.ingredients }
+			{
+				name: estimate.mealName,
+				photos: selectedPhoto
+					? [
+							{
+								imageDataUrl: selectedPhoto.imageDataUrl,
+								thumbnailDataUrl: selectedPhoto.thumbnailDataUrl
+							}
+						]
+					: [],
+				ingredients: estimate.ingredients
+			}
 		]
 	};
 	try {
@@ -375,54 +383,6 @@ function openManualEntry() {
 	manualBaseline = snapshotDraft(manualDraft);
 	requestError = '';
 	phase = 'manual';
-}
-
-async function compressFile(file: File) {
-	return decodeGalleryImage(
-		typeof globalThis.createImageBitmap === 'function'
-			? async () => {
-					const bitmap = await createImageBitmap(file);
-					try {
-						return encodeImage(bitmap, bitmap.width, bitmap.height);
-					} finally {
-						bitmap.close();
-					}
-				}
-			: undefined,
-		async () => {
-			const objectUrl = URL.createObjectURL(file);
-			try {
-				const image = document.createElement('img');
-				image.src = objectUrl;
-				await image.decode();
-				return encodeImage(image, image.naturalWidth, image.naturalHeight);
-			} finally {
-				URL.revokeObjectURL(objectUrl);
-			}
-		}
-	);
-}
-
-function encodeImage(source: CanvasImageSource | null, sourceWidth: number, sourceHeight: number) {
-	if (!source || !sourceWidth || !sourceHeight)
-		throw new Error('Wait for the camera to focus, then try again.');
-	const triedWidths = new SvelteSet<number>();
-	for (const targetWidth of [1200, 1000, 840, 720, 640]) {
-		const width = Math.min(targetWidth, sourceWidth);
-		if (triedWidths.has(width)) continue;
-		triedWidths.add(width);
-		for (const quality of [0.82, 0.72, 0.62, 0.52]) {
-			const canvas = document.createElement('canvas');
-			canvas.width = width;
-			canvas.height = Math.round((sourceHeight * width) / sourceWidth);
-			const context = canvas.getContext('2d');
-			if (!context) throw new Error('This browser cannot prepare the photo.');
-			context.drawImage(source, 0, 0, canvas.width, canvas.height);
-			const result = canvas.toDataURL('image/jpeg', quality);
-			if (result.length <= MAX_IMAGE_LENGTH) return result;
-		}
-	}
-	throw new Error('The photo could not be reduced to a safe upload size.');
 }
 
 function stopStream(value: MediaStream) {
