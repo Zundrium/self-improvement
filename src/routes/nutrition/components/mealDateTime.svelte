@@ -3,27 +3,14 @@ import { ChevronDown, Clock } from '@lucide/svelte';
 import { Field, FieldLabel } from '$lib/components/ui/field';
 import { Input } from '$lib/components/ui/input';
 import { Pressable } from '$lib/components/ui/pressable';
-import { fullDateLabel } from '$lib/dateFormatting';
 import { todayIso } from '$lib/utils';
+import { dateTimeLabel } from '../draft';
 
 let { date = $bindable(), time = $bindable() }: { date: string; time: string } = $props();
 const id = $props.id();
 let open = $state(false);
 const today = todayIso();
-const label = $derived(
-	date && time ? `${dayLabel(date)}, ${timeLabel(time)}` : 'Choose a date and time'
-);
-
-function dayLabel(value: string) {
-	return value === today ? 'Today' : fullDateLabel(value);
-}
-
-function timeLabel(value: string) {
-	return new Date(`2000-01-01T${value}`).toLocaleTimeString('en-US', {
-		hour: 'numeric',
-		minute: '2-digit'
-	});
-}
+const label = $derived(date && time ? dateTimeLabel(date, time) : 'Choose a date and time');
 </script>
 
 <div>

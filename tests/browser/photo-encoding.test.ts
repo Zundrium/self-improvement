@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { encodePhotoFile } from '../../src/routes/nutrition/track/photo-encoding';
+import { encodePhotoFile } from '../../src/routes/nutrition/photo-encoding';
 
 it('encodes a sharp, a stored and a thumbnail version within their limits', async () => {
 	const encoded = await encodePhotoFile(await noisePhoto(2_400, 3_200));

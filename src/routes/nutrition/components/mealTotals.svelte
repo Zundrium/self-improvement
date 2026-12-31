@@ -11,7 +11,7 @@ const values = $derived([
 ]);
 </script>
 
-<dl class="grid grid-cols-4 gap-2 rounded-3xl bg-(--text)/5 px-3 py-4 text-center" aria-label="Meal totals">
+<dl class="grid grid-cols-[1.5fr_1fr_1fr_1fr] gap-1 rounded-3xl bg-(--text)/5 px-2 py-4 min-[22rem]:grid-cols-4 min-[22rem]:gap-2 min-[22rem]:px-3 text-center" aria-label="Meal totals">
 	{#each values as { label, value, unit } (label)}
 		<div class="flex min-w-0 flex-col-reverse gap-0.5">
 			<dt class="text-xs text-(--text-muted)">{label}</dt>

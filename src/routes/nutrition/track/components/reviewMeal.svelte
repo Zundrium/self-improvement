@@ -22,7 +22,7 @@ type Props = {
 };
 let { draft = $bindable(), closeHref, openLogError, onsave, onopenlog }: Props = $props();
 let heading = $state<HTMLElement | null>(null);
-const hasSource = $derived(draft.photos.length > 0 || draft.details.trim() !== '');
+const hasSource = $derived(draft.photos.items.length > 0 || draft.details.trim() !== '');
 
 onMount(() => {
 	heading?.parentElement?.scrollIntoView();
@@ -39,9 +39,9 @@ onMount(() => {
 	</Button>
 </header>
 
-<fieldset class="mt-4 min-w-0 space-y-5" disabled={draft.activity !== 'idle'}>
+<fieldset class="mt-4 min-w-0 space-y-5" disabled={!draft.idle}>
 	<div class="space-y-2">
-		{#if draft.photos.length}<MealPhotos photos={draft.photos} class="grid-cols-4" />{/if}
+		{#if draft.photos.items.length}<MealPhotos photos={draft.photos.items} class="grid-cols-4" />{/if}
 		{#if draft.details.trim()}
 			<p class="line-clamp-2 text-sm wrap-anywhere text-(--text-muted)">{draft.details}</p>
 		{/if}
@@ -55,30 +55,30 @@ onMount(() => {
 {#if draft.estimated}
 	<div class="mt-8">
 		<MealCorrection
-			bind:value={draft.correction}
-			busy={draft.activity === 'refining'}
-			reply={draft.reply}
-			problem={draft.problem?.during === 'refining' ? draft.problem : null}
+			bind:value={draft.refinement.correction}
+			busy={draft.refinement.request.running}
+			reply={draft.refinement.reply}
+			problem={draft.refinement.request.problem}
 			onsubmit={() => draft.refine()}
 			oncancel={() => draft.cancelRequest()}
 		/>
 	</div>
 {/if}
 
-<fieldset class="mt-5 min-w-0" disabled={draft.activity !== 'idle'}>
+<fieldset class="mt-5 min-w-0" disabled={!draft.idle}>
 	<MealDateTime bind:date={draft.date} bind:time={draft.time} />
 </fieldset>
 
 <PageActionBar contentClass="max-w-xl" mobileOnly={false}>
 	<div class="space-y-3">
-		{#if draft.problem?.during === 'saving'}<MealProblem {...draft.problem} />{/if}
+		{#if draft.saveProblem}<MealProblem message={draft.saveProblem} />{/if}
 		{#if openLogError}<MealProblem message={openLogError} />{/if}
 		<BottomActionGroup>
-			{#if draft.activity === 'saved'}
+			{#if draft.saving === 'saved'}
 				<BottomActionButton tone="primary" onclick={onopenlog}>Open food log</BottomActionButton>
 			{:else}
-				<BottomActionButton tone="primary" disabled={draft.activity !== 'idle'} onclick={onsave}>
-					{#if draft.activity === 'saving'}
+				<BottomActionButton tone="primary" disabled={!draft.idle} onclick={onsave}>
+					{#if draft.saving === 'saving'}
 						<Spinner class="mr-2 size-4" aria-hidden="true" /> Saving…
 					{:else}
 						Save meal

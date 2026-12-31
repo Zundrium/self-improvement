@@ -132,6 +132,21 @@ describe('meal entry', () => {
 		await expect.element(button('Take photo')).toHaveFocus();
 	});
 
+	it('opens a photo full screen while composing and reviewing', async () => {
+		await chooseFiles(await photo('a.png'));
+		await button('Enter manually').click();
+		for (const next of ['Edit photos or details', 'Remove photo 1']) {
+			await button('View photo 1').click();
+			const viewer = page.getByRole('dialog', { name: 'Meal photos' });
+			await expect.element(viewer).toBeVisible();
+			expect(dismissTopOverlay()).toBe(true);
+			await expect.element(viewer).not.toBeInTheDocument();
+			await expect.element(button('View photo 1')).toHaveFocus();
+			await button(next).click();
+		}
+		expect(photoSources()).toHaveLength(0);
+	});
+
 	it('keeps readable photos when one file is broken', async () => {
 		await chooseFiles(
 			await photo('a.png'),

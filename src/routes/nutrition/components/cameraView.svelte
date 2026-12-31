@@ -6,21 +6,21 @@ import { Pressable } from '$lib/components/ui/pressable';
 import { Spinner } from '$lib/components/ui/spinner';
 import { MAX_MEAL_PHOTOS } from '$lib/local/nutrition/model';
 import { CameraSession } from '../camera-session.svelte';
-import type { MealDraft } from '../meal-draft.svelte';
+import type { PhotoDraft } from '../photo-draft.svelte';
 
-type Props = { draft: MealDraft; ondone: () => void; ongallery: () => void };
-let { draft, ondone, ongallery }: Props = $props();
+type Props = { photos: PhotoDraft; ondone: () => void; ongallery: () => void };
+let { photos, ondone, ongallery }: Props = $props();
 
 let video = $state<HTMLVideoElement | null>(null);
 let captureError = $state('');
 const camera = new CameraSession(() => video);
-const lastPhoto = $derived(draft.photos.at(-1));
+const lastPhoto = $derived(photos.items.at(-1));
 
 function takePhoto() {
-	if (camera.status !== 'ready' || draft.full) return;
+	if (camera.status !== 'ready' || photos.full) return;
 	captureError = '';
 	try {
-		draft.addPhoto(camera.capture());
+		photos.add(camera.capture());
 	} catch (cause) {
 		captureError = cause instanceof Error ? cause.message : 'That did not work. Try again.';
 	}
@@ -39,7 +39,7 @@ onDestroy(() => camera.stop());
 		<img src={lastPhoto.thumbnailDataUrl} alt="" class="size-12 rounded-xl object-cover" />
 	{/if}
 	<p class="text-sm font-medium">
-		{draft.photos.length} of {MAX_MEAL_PHOTOS} photos{draft.full ? '. Tap Done to continue.' : ''}
+		{photos.items.length} of {MAX_MEAL_PHOTOS} photos{photos.full ? '. Tap Done to continue.' : ''}
 	</p>
 </div>
 
@@ -96,7 +96,7 @@ onDestroy(() => camera.stop());
 		<Pressable
 			class="size-18 items-center justify-center rounded-full border-4 border-(--app-on-color) p-1"
 			aria-label="Take photo"
-			disabled={camera.status !== 'ready' || draft.full}
+			disabled={camera.status !== 'ready' || photos.full}
 			onclick={takePhoto}
 		>
 			<span class="size-full rounded-full bg-(--app-on-color)"></span>

@@ -30,6 +30,7 @@ vi.mock('$lib/local/secrets', () => ({
 }));
 vi.mock('$app/navigation', () => ({
 	beforeNavigate: vi.fn(),
+	afterNavigate: vi.fn(),
 	goto: mocks.goto,
 	invalidateAll: mocks.invalidateAll,
 	invalidate: mocks.invalidateAll
@@ -110,13 +111,13 @@ describe('form draft lifecycle in Chromium', () => {
 
 	it('resets the editor and target identity on same-route entry changes', async () => {
 		mounted.push(mount(NutritionEntryHarness, { target: document.body }));
-		const name = page.getByRole('textbox', { name: 'Log name' });
+		const name = page.getByRole('textbox', { name: 'Meal name' });
 		await expect.element(name).toHaveValue('First meal');
 		await name.fill('Unsaved first edit');
 		await page.getByRole('button', { name: 'Open second entry' }).click();
 		await expect.element(name).toHaveValue('Second meal');
 		await name.fill('Edited second meal');
-		await page.getByRole('button', { name: 'Save meal' }).click();
+		await page.getByRole('button', { name: 'Save', exact: true }).click();
 		expect(mocks.localOperation.mock.calls[0]).toMatchObject([
 			'updateNutritionEntry',
 			{ entryId: 'second' }

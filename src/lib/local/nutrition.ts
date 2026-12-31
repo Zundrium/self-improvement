@@ -91,7 +91,7 @@ export function replaceNutritionEntry(entry: NutritionEntry, input: Record<strin
 		...entry,
 		date: String(input.date ?? entry.date),
 		name: cleanText(input.name, entry.name, 120),
-		notes: cleanText(input.notes, entry.notes, 500),
+		notes: cleanText(input.notes ?? entry.notes, '', 500),
 		createdAt: nutritionDateTime(
 			String(input.date),
 			String(input.time),

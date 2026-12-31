@@ -82,4 +82,10 @@ describe('nutrition image persistence', () => {
 		expect(new Set(ids).size).toBe(3);
 		expect(ids).not.toContain('photo-of-another-meal');
 	});
+
+	it('clears emptied notes and keeps notes that were not sent', () => {
+		const entry = createNutritionEntry({ date: '2026-03-20', notes: 'At home', meals: meal() });
+		expect(replaceNutritionEntry(entry, { ...edit([]), notes: '' }).notes).toBe('');
+		expect(replaceNutritionEntry(entry, edit([])).notes).toBe('At home');
+	});
 });

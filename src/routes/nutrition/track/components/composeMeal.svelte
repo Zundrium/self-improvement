@@ -1,6 +1,6 @@
 <script lang="ts">
 import { onMount, tick } from 'svelte';
-import { Camera, Images, Plus, X } from '@lucide/svelte';
+import { X } from '@lucide/svelte';
 import {
 	AlertDialog,
 	AlertDialogAction,
@@ -12,49 +12,23 @@ import {
 	AlertDialogTitle
 } from '$lib/components/ui/alert-dialog';
 import { Button } from '$lib/components/ui/button';
-import { Dialog, DialogContent, DialogTitle } from '$lib/components/ui/dialog';
 import { Field, FieldLabel } from '$lib/components/ui/field';
-import { Input } from '$lib/components/ui/input';
-import { Pressable } from '$lib/components/ui/pressable';
 import { Spinner } from '$lib/components/ui/spinner';
 import { Textarea } from '$lib/components/ui/textarea';
-import { MAX_MEAL_PHOTOS } from '$lib/local/nutrition/model';
-import MealPhotos from '../../components/mealPhotos.svelte';
+import MealPhotoPicker from '../../components/mealPhotoPicker.svelte';
 import MealProblem from '../../components/mealProblem.svelte';
 import type { MealDraft } from '../meal-draft.svelte';
-import CameraView from './cameraView.svelte';
 
 let { draft = $bindable(), closeHref }: { draft: MealDraft; closeHref: string } = $props();
 
 /** The details are saved as the notes of the meal, which hold this many characters. */
 const MAX_DETAILS_LENGTH = 500;
-let cameraOpen = $state(false);
 let confirmOpen = $state(false);
 let heading = $state<HTMLElement | null>(null);
-let fileInput = $state<HTMLInputElement | null>(null);
-let takeButton = $state<HTMLElement | null>(null);
 let estimateButton = $state<HTMLElement | null>(null);
 let cancelButton = $state<HTMLElement | null>(null);
-const estimating = $derived(draft.activity === 'estimating');
-const locked = $derived(estimating || draft.readingFiles);
-
-async function chooseFiles(event: Event) {
-	const input = event.currentTarget as HTMLInputElement;
-	const files = [...(input.files ?? [])];
-	input.value = '';
-	await draft.addFiles(files);
-}
-
-function openGallery() {
-	cameraOpen = false;
-	fileInput?.click();
-}
-
-async function removePhoto(id: string) {
-	draft.removePhoto(id);
-	await tick();
-	takeButton?.focus();
-}
+const estimating = $derived(draft.estimation.running);
+const locked = $derived(estimating || draft.photos.readingFiles);
 
 function requestEstimate() {
 	if (draft.edited) confirmOpen = true;
@@ -68,11 +42,6 @@ async function estimate() {
 	await finished;
 	await tick();
 	estimateButton?.focus();
-}
-
-function restoreFocus(event: Event) {
-	event.preventDefault();
-	(draft.full ? heading : takeButton)?.focus();
 }
 
 onMount(() => {
@@ -91,70 +60,12 @@ onMount(() => {
 	</Button>
 </header>
 
-<Input
-	bind:ref={fileInput}
-	type="file"
-	accept="image/jpeg,image/png,image/webp"
-	multiple
-	class="hidden"
-	aria-label="Photos from gallery"
-	onchange={chooseFiles}
-/>
-
 <fieldset class="mt-4 min-w-0 space-y-5" disabled={locked}>
-	<div class="space-y-3">
-		{#if draft.photos.length}
-			<MealPhotos photos={draft.photos} onremove={removePhoto}>
-				{#if !draft.full}
-					<li>
-						<Pressable
-							class="aspect-square w-full flex-col items-center justify-center gap-1 rounded-2xl bg-(--text)/5 text-xs"
-							onclick={() => (cameraOpen = true)}
-						>
-							<Plus class="size-5" aria-hidden="true" /> Add photo
-						</Pressable>
-					</li>
-				{/if}
-			</MealPhotos>
-		{/if}
-		<div class="grid grid-cols-1 gap-2 min-[20rem]:grid-cols-2">
-			<Button
-				bind:ref={takeButton}
-				profile={draft.hasSource || draft.meal ? 'plain' : 'highlighted'}
-				size="medium"
-				class="min-w-0"
-				disabled={draft.full}
-				onclick={() => (cameraOpen = true)}
-			>
-				<Camera class="mr-2 size-4" aria-hidden="true" /> Take photo
-			</Button>
-			<Button
-				profile="plain"
-				size="medium"
-				class="min-w-0"
-				disabled={draft.full}
-				onclick={() => fileInput?.click()}
-			>
-				<Images class="mr-2 size-4" aria-hidden="true" /> Gallery
-			</Button>
-		</div>
-		{#if draft.readingFiles}
-			<p class="flex items-center gap-2 text-sm">
-				<Spinner class="size-4" aria-hidden="true" /> Adding photos…
-			</p>
-		{:else}
-			{#if draft.photoNotice}
-				<p class="text-sm wrap-anywhere text-(--status-danger-text)" role="alert">{draft.photoNotice}</p>
-			{/if}
-			{#if !draft.full}
-				<p class="text-sm text-(--text-muted)">
-					Tip: a photo of the package label improves the estimate.
-				</p>
-			{:else if !draft.photoNotice}
-				<p class="text-sm text-(--text-muted)">That is the maximum of {MAX_MEAL_PHOTOS} photos.</p>
-			{/if}
-		{/if}
-	</div>
+	<MealPhotoPicker
+		photos={draft.photos}
+		highlighted={!draft.hasSource && !draft.meal}
+		tip="Tip: a photo of the package label improves the estimate."
+	/>
 
 	<Field>
 		<FieldLabel for="meal-details">Add details (optional)</FieldLabel>
@@ -182,7 +93,7 @@ onMount(() => {
 			</Button>
 		</div>
 	{:else}
-		{#if draft.problem?.during === 'estimating'}<MealProblem {...draft.problem} />{/if}
+		{#if draft.estimation.problem}<MealProblem {...draft.estimation.problem} />{/if}
 		<Button
 			bind:ref={estimateButton}
 			profile={draft.hasSource ? 'highlighted' : 'plain'}
@@ -191,7 +102,7 @@ onMount(() => {
 			disabled={!draft.hasSource || locked}
 			onclick={requestEstimate}
 		>
-			{#if draft.problem && !draft.problem.needsKey}Try again{:else if draft.estimated}Estimate again{:else}Estimate meal{/if}
+			{#if draft.estimation.problem && !draft.estimation.problem.needsKey}Try again{:else if draft.estimated}Estimate again{:else}Estimate meal{/if}
 		</Button>
 		{#if draft.meal}
 			<Button profile="plain" size="medium" class="w-full" disabled={locked} onclick={() => draft.show('review')}>
@@ -204,19 +115,6 @@ onMount(() => {
 		{/if}
 	{/if}
 </div>
-
-<Dialog bind:open={cameraOpen}>
-	<DialogContent
-		class="inset-0 top-0 left-0 z-[90] h-dvh max-h-none w-full max-w-none translate-x-0 translate-y-0 gap-0 overflow-hidden rounded-none bg-(--app-overlay-color) p-0 pt-(--app-safe-area-inset-top) pb-(--app-safe-area-inset-bottom) text-(--app-on-color) shadow-none"
-		showCloseButton={false}
-		onCloseAutoFocus={restoreFocus}
-	>
-		<DialogTitle class="sr-only">Take photos</DialogTitle>
-		{#if cameraOpen}
-			<CameraView {draft} ondone={() => (cameraOpen = false)} ongallery={openGallery} />
-		{/if}
-	</DialogContent>
-</Dialog>
 
 <AlertDialog bind:open={confirmOpen}>
 	<AlertDialogContent>
