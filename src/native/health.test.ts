@@ -4,9 +4,9 @@ import { createNativeTrackerJobs } from './jobs';
 
 type Query = { startDate: string; endDate: string; limit?: number };
 
-const mocks = vi.hoisted(() => ({ readSamples: vi.fn() }));
+const mocks = vi.hoisted(() => ({ readSamples: vi.fn(), checkAuthorization: vi.fn() }));
 
-vi.mock('@capgo/capacitor-health', () => ({ Health: { readSamples: mocks.readSamples } }));
+vi.mock('@capgo/capacitor-health', () => ({ Health: mocks }));
 vi.mock('./platform', () => ({ requireNativeAndroid: () => undefined }));
 vi.mock('./app', () => ({ getAppVersion: async () => '1.0.0' }));
 
@@ -40,7 +40,8 @@ describe('Health Connect step collection', () => {
 
 		const { steps } = (await createNativeTrackerJobs().steps.collect(
 			{ timeZone: 'UTC' },
-			now
+			now,
+			false
 		)) as StepsPayload;
 
 		expect(steps).toHaveLength(7);
@@ -54,11 +55,31 @@ describe('Health Connect step collection', () => {
 		expect(mocks.readSamples).toHaveBeenCalledOnce();
 	});
 
+	it.each([
+		{ historyAccessAuthorized: true, days: 365, first: '2025-03-21', from: '2025-03-20' },
+		{ historyAccessAuthorized: false, days: 29, first: '2026-02-20', from: '2026-02-19' }
+	])('reads $days days of history', async ({ historyAccessAuthorized, days, first, from }) => {
+		mocks.checkAuthorization.mockResolvedValue({ historyAccessAuthorized });
+		mocks.readSamples.mockResolvedValue({ samples: [] });
+
+		const { steps } = (await createNativeTrackerJobs().steps.collect(
+			{ timeZone: 'UTC' },
+			now,
+			true
+		)) as StepsPayload;
+
+		expect(new Set(steps.map(({ start_time }) => start_time)).size).toBe(days);
+		expect(steps[0].start_time).toBe(`${first}T00:00:00.000Z`);
+		expect(steps.at(-1)?.end_time).toBe(now.toISOString());
+		expect(mocks.readSamples.mock.calls[0][0].startDate).toBe(`${from}T00:00:00.000Z`);
+		expect(mocks.readSamples.mock.lastCall?.[0].endDate).toBe(now.toISOString());
+	});
+
 	it('reports a rejected read as a permission failure', async () => {
 		mocks.readSamples.mockRejectedValue(new Error('Permission denied for steps'));
 
 		await expect(
-			createNativeTrackerJobs().steps.collect({ timeZone: 'UTC' }, now)
+			createNativeTrackerJobs().steps.collect({ timeZone: 'UTC' }, now, false)
 		).rejects.toMatchObject({ category: 'permission' });
 	});
 });

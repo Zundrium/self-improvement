@@ -16,7 +16,7 @@ export const DEFAULT_STALE_AFTER_MS = 15 * 60 * 1000;
 
 export interface TrackerJob {
 	checkPermission(): Promise<PermissionCheck>;
-	collect(context: SyncContext, now: Date): Promise<unknown>;
+	collect(context: SyncContext, now: Date, fullHistory: boolean): Promise<unknown>;
 	process(context: SyncContext, payload: unknown): Promise<void>;
 }
 
@@ -32,8 +32,9 @@ export class SyncCoordinator {
 			TRACKER_IDS
 	) {}
 
+	/** The user's own sync also reads the available history. */
 	syncAll() {
-		return this.sync(TRACKER_IDS);
+		return this.sync(TRACKER_IDS, this.clock(), true);
 	}
 
 	syncStale(staleAfterMs = DEFAULT_STALE_AFTER_MS) {
@@ -44,16 +45,16 @@ export class SyncCoordinator {
 		);
 	}
 
-	sync(trackers: readonly TrackerId[], now = this.clock()) {
+	sync(trackers: readonly TrackerId[], now = this.clock(), fullHistory = false) {
 		return this.loadEnabledTrackers().then((enabled) =>
-			this.startSync(filterEnabled(trackers, enabled), now)
+			this.startSync(filterEnabled(trackers, enabled), now, fullHistory)
 		);
 	}
 
-	private startSync(trackers: TrackerId[], now: Date): Promise<SyncReport> {
+	private startSync(trackers: TrackerId[], now: Date, fullHistory = false): Promise<SyncReport> {
 		if (!trackers.length) return Promise.resolve(emptyReport());
 		return new Promise<SyncReport>((resolve, reject) => {
-			this.pending.push({ trackers, now, resolve, reject });
+			this.pending.push({ trackers, now, fullHistory, resolve, reject });
 			if (!this.activeSync) {
 				this.activeSync = Promise.resolve()
 					.then(() => this.drainSyncQueue())
@@ -74,8 +75,9 @@ export class SyncCoordinator {
 			const requests = this.pending.splice(0);
 			const trackers = [...new Set(requests.flatMap((request) => request.trackers))];
 			const now = requests[0].now;
+			const fullHistory = requests.some((request) => request.fullHistory);
 			try {
-				const report = await this.performSync(trackers, now);
+				const report = await this.performSync(trackers, now, fullHistory);
 				for (const request of requests) {
 					const results = report.results.filter((result) =>
 						request.trackers.includes(result.tracker)
@@ -88,30 +90,37 @@ export class SyncCoordinator {
 		}
 	}
 
-	private async performSync(trackers: TrackerId[], now: Date) {
+	private async performSync(trackers: TrackerId[], now: Date, fullHistory: boolean) {
 		if (!trackers.length) return emptyReport();
 		const status = await this.repository.loadStatus();
-		const results = await this.resultsForTrackers(trackers, now);
+		const results = await this.resultsForTrackers(trackers, now, fullHistory);
 		await this.repository.saveStatus(applyResults(status, results, now));
 		return { overall: reportOverall(results), results } as SyncReport;
 	}
 
-	private async resultsForTrackers(trackers: TrackerId[], now: Date) {
+	private async resultsForTrackers(trackers: TrackerId[], now: Date, fullHistory: boolean) {
 		try {
 			const context = await this.repository.loadSyncContext();
-			return await Promise.all(trackers.map((tracker) => this.runTracker(tracker, context, now)));
+			return await Promise.all(
+				trackers.map((tracker) => this.runTracker(tracker, context, now, fullHistory))
+			);
 		} catch (cause) {
 			return trackerFailures(trackers, cause);
 		}
 	}
 
-	private async runTracker(tracker: TrackerId, context: SyncContext, now: Date) {
+	private async runTracker(
+		tracker: TrackerId,
+		context: SyncContext,
+		now: Date,
+		fullHistory: boolean
+	) {
 		let permission: PermissionState = 'unknown';
 		try {
 			const check = await this.jobs[tracker].checkPermission();
 			permission = check.state;
 			if (permission !== 'granted') throw permissionFailure(permission);
-			const payload = await this.jobs[tracker].collect(context, now);
+			const payload = await this.jobs[tracker].collect(context, now, fullHistory);
 			await this.jobs[tracker].process(context, payload);
 			return successResult(tracker, permission, now);
 		} catch (cause) {
@@ -123,6 +132,7 @@ export class SyncCoordinator {
 type SyncRequest = {
 	trackers: TrackerId[];
 	now: Date;
+	fullHistory: boolean;
 	resolve: (report: SyncReport) => void;
 	reject: (cause: unknown) => void;
 };

@@ -72,7 +72,7 @@ npm run mobile:android
 
 Root scripts are canonical. The retained `mobile:*` aliases support existing Android workflows: `mobile:build` writes the static SPA to `dist-mobile/`, `mobile:sync` copies it and the configured Capacitor plugins into `android/`, and `mobile:android:open` opens Android Studio.
 
-The merged release manifest permits Internet for OpenRouter and signed GitHub updates, optional camera access for nutrition photos, package installation for updates, notification support, Usage Access, read-only Steps, wake lock, and boot-completed access for local reminders. Exact alarm, Health write, and unrelated Health read permissions are rejected in CI.
+The merged release manifest permits Internet for OpenRouter and signed GitHub updates, optional camera access for nutrition photos, package installation for updates, notification support, Usage Access, read-only Steps and their history, wake lock, and boot-completed access for local reminders. Exact alarm, Health write, and unrelated Health read permissions are rejected in CI.
 
 ## Validation
 

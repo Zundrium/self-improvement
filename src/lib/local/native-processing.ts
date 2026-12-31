@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { validationFailure } from '$domain/errors';
 import type { SyncContext, TrackerId } from '$domain/model';
 import type { ScreenTimePayload, SleepPayload, StepsPayload } from '$domain/payloads';
+import { STEP_HISTORY_DAYS } from '$domain/steps';
 import { dateKeysEndingAt, isLocalDayStart, localDateForInstant } from '$lib/trackers/dates';
 import { parseScreenTimePayload } from './native/screen-time';
 import { parseHealthConnectPayload } from './native/steps';
@@ -161,8 +162,14 @@ export function calculateBedtimeAdherence(input: {
 
 function processSteps(state: LocalAppState, context: SyncContext, input: unknown) {
 	const payload = parseHealthConnectPayload(input);
-	const validDates = recentDates(payload.timestamp, context.timeZone);
-	for (const sample of payload.steps) saveStepSample(state, context.timeZone, sample, validDates);
+	const recent = recentDates(payload.timestamp, context.timeZone);
+	const validDates = recentDates(payload.timestamp, context.timeZone, STEP_HISTORY_DAYS);
+	for (const sample of payload.steps) {
+		// Health Connect can have deleted old records, so an empty old day proves nothing.
+		const date = localDateForInstant(sample.start_time, context.timeZone);
+		if (!sample.sources.length && !recent.has(date)) continue;
+		saveStepSample(state, context.timeZone, sample, validDates);
+	}
 	state.steps.lastReceivedAt = payload.timestamp;
 }
 
@@ -298,9 +305,9 @@ function storedUsageApp(app: UsageApp) {
 	return { package: app.package, name: app.name, seconds: app.seconds };
 }
 
-function recentDates(timestamp: string, timeZone: string) {
+function recentDates(timestamp: string, timeZone: string, total = 7) {
 	const today = localDateForInstant(timestamp, timeZone);
-	return new Set(dateKeysEndingAt(today, 7));
+	return new Set(dateKeysEndingAt(today, total));
 }
 
 function byDate(left: { date: string }, right: { date: string }) {

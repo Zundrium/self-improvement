@@ -5,6 +5,7 @@ import type { StepsPayload } from './payloads';
 
 const MAX_SOURCE_LENGTH = 255;
 const MAX_DAILY_STEPS = 1_000_000;
+export const STEP_HISTORY_DAYS = 365;
 
 export type StepRecord = {
 	value: number;

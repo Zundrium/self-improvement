@@ -2,10 +2,13 @@ import { Health, type AvailabilityResult } from '@capgo/capacitor-health';
 import type { LocalDayRange } from '../domain/day-ranges';
 import type { PermissionCheck } from '../domain/model';
 import { healthProviderFailure } from '../domain/native-failures';
-import type { StepRecord } from '../domain/steps';
+import { STEP_HISTORY_DAYS, type StepRecord } from '../domain/steps';
 import { requireNativeAndroid } from './platform';
 
 const HEALTH_TYPE = 'steps' as const;
+// Health Connect shares 30 days without history access; one is spent on the lookback below.
+const DEFAULT_HISTORY_DAYS = 29;
+const MAX_RECORDS = 1_000_000;
 const DAY_MILLISECONDS = 24 * 60 * 60 * 1_000;
 const AVAILABILITY_REASONS = new Set([
 	'Health Connect needs an update.',
@@ -41,22 +44,42 @@ export class AndroidHealthAdapter {
 	async requestReadPermissions() {
 		requireNativeAndroid();
 		try {
-			return await Health.requestAuthorization({ read: [HEALTH_TYPE], write: [] });
+			return await Health.requestAuthorization({
+				read: [HEALTH_TYPE],
+				write: [],
+				requestHistoryAccess: true
+			});
 		} catch (cause) {
 			throw healthProviderFailure(cause);
 		}
 	}
 
-	async readStepRecords(firstDay: LocalDayRange, now: Date): Promise<StepRecord[]> {
+	async availableHistoryDays() {
+		requireNativeAndroid();
+		try {
+			const status = await Health.checkAuthorization({
+				read: [HEALTH_TYPE],
+				write: [],
+				requestHistoryAccess: true
+			});
+			return status.historyAccessAuthorized ? STEP_HISTORY_DAYS : DEFAULT_HISTORY_DAYS;
+		} catch (cause) {
+			throw healthProviderFailure(cause);
+		}
+	}
+
+	async readStepRecords(days: LocalDayRange[], now: Date): Promise<StepRecord[]> {
 		requireNativeAndroid();
 		try {
 			const { samples } = await Health.readSamples({
 				dataType: HEALTH_TYPE,
 				// A record that began on the previous day can continue into the first day.
-				startDate: new Date(firstDay.startMilliseconds - DAY_MILLISECONDS).toISOString(),
-				endDate: now.toISOString(),
-				// The plugin stops at 100 records unless the limit is 0.
-				limit: 0
+				startDate: new Date(days[0].startMilliseconds - DAY_MILLISECONDS).toISOString(),
+				endDate: new Date(
+					Math.min(days[days.length - 1].endMilliseconds, now.getTime())
+				).toISOString(),
+				// An explicit limit gives pages of 500 instead of 100, which avoids the read quota.
+				limit: MAX_RECORDS
 			});
 			return samples;
 		} catch (cause) {

@@ -59,6 +59,16 @@ describe('sync coordinator', () => {
 		expect(repository.status.trackers.sleep.failure).toBeUndefined();
 	});
 
+	it('reads full history only when the user syncs everything', async () => {
+		const jobs = successfulJobs();
+		const coordinator = new SyncCoordinator(new MemoryRepository(), jobs);
+
+		await coordinator.sync(['steps']);
+		await Promise.all([coordinator.sync(['steps']), coordinator.syncAll()]);
+
+		expect(vi.mocked(jobs.steps.collect).mock.calls.map((call) => call[2])).toEqual([false, true]);
+	});
+
 	it('refreshes sleep on every stale sync so app opens collect detailed events', async () => {
 		const repository = new MemoryRepository();
 		const jobs = successfulJobs();

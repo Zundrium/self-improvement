@@ -29,7 +29,8 @@ import {
 	androidHealth as health,
 	androidSyncCoordinator,
 	androidUsage as usage,
-	checkAndroidPermissions
+	checkAndroidPermissions,
+	loadEnabledNativeTrackers
 } from '$native/android-data';
 import { listenForResume } from '$native/app';
 import { openAndroidAppDetails } from '$native/android-settings';
@@ -138,6 +139,7 @@ async function refreshStatus() {
 
 async function syncNow() {
 	await run(async () => {
+		await requestStepHistory();
 		await synchronizeTrackers();
 		await refreshStatus();
 		setFailureMessage('Data access checked and synchronization completed.');
@@ -145,10 +147,17 @@ async function syncNow() {
 	}, 'Synchronization could not complete.');
 }
 
+/** Existing users granted steps before the app asked for history; a refusal still syncs. */
+async function requestStepHistory() {
+	if (status.trackers.steps.permission !== 'granted') return;
+	if (!(await loadEnabledNativeTrackers()).includes('steps')) return;
+	await health.requestReadPermissions().catch(() => undefined);
+}
+
 async function grantHealth() {
 	await run(async () => {
 		await health.requestReadPermissions();
-		await androidSyncCoordinator.sync(['steps']);
+		await synchronizeTrackers();
 		await refreshStatus();
 		setFailureMessage();
 		await invalidateAll();

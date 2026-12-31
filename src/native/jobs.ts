@@ -1,4 +1,5 @@
 import { rollingLocalDayRanges } from '../domain/day-ranges';
+import type { StepsPayload } from '../domain/payloads';
 import type { SyncContext, TrackerId } from '../domain/model';
 import { buildScreenTimePayload } from '../domain/screen-time';
 import { buildSleepPayload } from '../domain/sleep';
@@ -9,6 +10,8 @@ import { getAppVersion } from './app';
 import { AndroidHealthAdapter } from './health';
 import { AndroidUsageAdapter } from './usage';
 
+const DAYS_PER_READ = 7;
+
 export function createNativeTrackerJobs(
 	health = new AndroidHealthAdapter(),
 	usage = new AndroidUsageAdapter(),
@@ -18,7 +21,7 @@ export function createNativeTrackerJobs(
 		steps: trackerJob(
 			'steps',
 			() => health.checkPermission(),
-			(context, now) => collectSteps(health, context, now),
+			(context, now, fullHistory) => collectSteps(health, context, now, fullHistory),
 			process
 		),
 		sleep: trackerJob(
@@ -36,13 +39,23 @@ export function createNativeTrackerJobs(
 	};
 }
 
-async function collectSteps(health: AndroidHealthAdapter, context: SyncContext, now: Date) {
-	const days = rollingLocalDayRanges(now, context.timeZone);
-	const [records, version] = await Promise.all([
-		health.readStepRecords(days[0], now),
-		getAppVersion()
-	]);
-	return buildStepsPayload(records, days, now, version);
+/** Reads a week at a time, so a year of records is never in memory at once. */
+async function collectSteps(
+	health: AndroidHealthAdapter,
+	context: SyncContext,
+	now: Date,
+	fullHistory: boolean
+): Promise<StepsPayload> {
+	const totalDays = fullHistory ? await health.availableHistoryDays() : DAYS_PER_READ;
+	const days = rollingLocalDayRanges(now, context.timeZone, totalDays);
+	const version = await getAppVersion();
+	const steps: StepsPayload['steps'] = [];
+	for (let index = 0; index < days.length; index += DAYS_PER_READ) {
+		const week = days.slice(index, index + DAYS_PER_READ);
+		const records = await health.readStepRecords(week, now);
+		steps.push(...buildStepsPayload(records, week, now, version).steps);
+	}
+	return { timestamp: now.toISOString(), app_version: version, steps };
 }
 
 async function collectSleep(usage: AndroidUsageAdapter, context: SyncContext, now: Date) {

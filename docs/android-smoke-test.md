@@ -5,6 +5,7 @@ Run this checklist on a physical Android device after a release-candidate sync.
 - Launch, complete setup, use Android Back through routes and modals, and verify keyboard-safe action bars.
 - Grant and revoke Health Connect and Usage Access; resume the app and verify permission status and sync retry.
 - Update from a version with stored steps and sync. With a phone and a watch in Health Connect, compare each of the last seven days with the totals per app in Health Connect: the highest source counts, not the sum. Choose a fixed source in the steps settings and confirm the count changes without a sync and the steps page names the source used, also on a day without data from it.
+- Tap Sync now, allow access to past data, and confirm step days older than 30 days appear. Refuse it on another install and confirm the last 29 days still sync. Then open the app drawer and confirm its step count matches the steps page.
 - Create a backup with nutrition media, restore it during an active session, and verify photos, entries, reminder settings and refreshed screens. Check a history close to the 100 MiB limit, and verify an oversized export fails without claiming a file was saved.
 - Leave each tracker open across midnight and background/resume it; confirm no timer completion is awarded without an explicit foreground action.
 - Exercise fitness/stretch audio, pause/skip/close, and verify no late audio or wake lock remains.

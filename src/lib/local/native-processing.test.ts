@@ -63,6 +63,35 @@ describe('local native processing', () => {
 		expect(state.steps.days.at(-1)).toMatchObject({ date: '2026-03-20', count: 7_000 });
 	});
 
+	it('adds a year of steps without clearing old days that Health Connect lost', () => {
+		const state = createDefaultAppState(new Date('2026-03-20T12:00:00.000Z'));
+		state.steps.days = [
+			{ date: '2025-06-01', count: 6_000, sourceEndAt: '2025-06-02T00:00:00.000Z', sources: [] }
+		];
+		const day = (date: string, end: string, count?: number) => ({
+			start_time: `${date}T00:00:00.000Z`,
+			end_time: `${end}T00:00:00.000Z`,
+			sources: count ? [{ id: 'example.phone', name: 'Phone', count }] : []
+		});
+
+		processNativePayload(state, 'steps', context, {
+			timestamp: '2026-03-20T12:00:00.000Z',
+			app_version: '1.0.0',
+			steps: [
+				day('2025-03-20', '2025-03-21', 1_000),
+				day('2025-03-21', '2025-03-22', 2_000),
+				day('2025-06-01', '2025-06-02'),
+				day('2026-03-19', '2026-03-20')
+			]
+		});
+
+		expect(state.steps.days.map(({ date, count }) => [date, count])).toEqual([
+			['2025-03-21', 2_000],
+			['2025-06-01', 6_000],
+			['2026-03-19', 0]
+		]);
+	});
+
 	it('preserves older history when a new seven-day payload is processed', () => {
 		const state = createDefaultAppState(new Date('2026-03-20T12:00:00.000Z'));
 		processNativePayload(

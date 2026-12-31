@@ -72,9 +72,11 @@ function closeDrawerOnEscape(event: KeyboardEvent) {
 
 async function loadDaySummary() {
 	const date = page.url.searchParams.get('date');
-	if (hasDaySummaryFor(date)) return;
-	drawerDaySummary = undefined;
-	daySummaryLoading = true;
+	// A summary of the same day stays visible while its newer values load.
+	if (!hasDaySummaryFor(date)) {
+		drawerDaySummary = undefined;
+		daySummaryLoading = true;
+	}
 	daySummaryFailed = false;
 	try {
 		drawerDaySummary = await apiRequest<DaySummaryData>(daySummaryPath(date));
