@@ -1,7 +1,7 @@
 <script lang="ts">
 import { onMount } from 'svelte';
-import { X } from '@lucide/svelte';
 import PageActionBar from '$lib/components/app/PageActionBar.svelte';
+import PageTitle from '$lib/components/app/PageTitle.svelte';
 import { BottomActionButton, BottomActionGroup } from '$lib/components/ui/bottom-action-bar';
 import { Button } from '$lib/components/ui/button';
 import { Spinner } from '$lib/components/ui/spinner';
@@ -30,16 +30,10 @@ onMount(() => {
 });
 </script>
 
-<header class="flex items-center justify-between gap-3">
-	<h2 bind:this={heading} tabindex="-1" class="text-2xl font-medium tracking-[-0.04em] outline-none">
-		{draft.estimated ? 'Check your meal' : 'Enter your meal'}
-	</h2>
-	<Button href={closeHref} profile="plain" size="small" format="icon" aria-label="Close">
-		<X class="size-5" aria-hidden="true" />
-	</Button>
-</header>
+<PageTitle title={draft.estimated ? 'Check your meal' : 'Enter your meal'} {closeHref} />
+<h2 bind:this={heading} tabindex="-1" class="sr-only">Meal details</h2>
 
-<fieldset class="mt-4 min-w-0 space-y-5" disabled={!draft.idle}>
+<fieldset class="min-w-0 space-y-5" disabled={!draft.idle}>
 	<div class="space-y-2">
 		{#if draft.photos.items.length}<MealPhotos photos={draft.photos.items} class="grid-cols-4" />{/if}
 		{#if draft.details.trim()}

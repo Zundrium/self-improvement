@@ -38,7 +38,7 @@ let viewer = $state<PhotoViewer>();
 			{/if}
 			{#if onremove}
 				<Pressable
-					class="absolute top-0 right-0 size-11 items-center justify-center"
+					class="absolute top-0 right-0 h-11 w-11 max-w-[45%] items-center justify-center"
 					aria-label={`Remove photo ${index + 1}`}
 					onclick={() => onremove(photo.id)}
 				>

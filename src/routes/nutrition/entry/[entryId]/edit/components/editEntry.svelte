@@ -1,10 +1,11 @@
 <script lang="ts">
 import { onDestroy, untrack } from 'svelte';
-import { Trash2, X } from '@lucide/svelte';
+import { Trash2 } from '@lucide/svelte';
 import { afterNavigate, goto } from '$app/navigation';
 import { resolve } from '$app/paths';
 import type { NutritionEntry } from '$lib/api-types';
 import PageActionBar from '$lib/components/app/PageActionBar.svelte';
+import PageTitle from '$lib/components/app/PageTitle.svelte';
 import {
 	AlertDialog,
 	AlertDialogAction,
@@ -79,17 +80,12 @@ onDestroy(() => {
 
 <svelte:document onvisibilitychange={() => document.hidden && edit.suspend()} />
 
+<PageTitle title="Edit meal" closeLabel="Cancel" onclose={showMeal} />
+
 <main class="app-gutter mx-auto w-full max-w-2xl flex-1 pb-8">
 	<p class="sr-only" role="status">{edit.announcement}</p>
-	<header class="flex items-center justify-between gap-3">
-		<h2 class="text-2xl font-medium tracking-[-0.04em]">Edit meal</h2>
-		<Button profile="plain" size="small" format="icon" aria-label="Cancel" onclick={showMeal}>
-			<X class="size-5" aria-hidden="true" />
-		</Button>
-	</header>
-
 	{#if !edit.single}
-		<fieldset class="mt-4 min-w-0" disabled={!edit.idle}>
+		<fieldset class="min-w-0" disabled={!edit.idle}>
 			<Field>
 				<FieldLabel for="entry-name">Name in the log</FieldLabel>
 				<Input id="entry-name" class="h-12 text-base" bind:value={edit.name} maxlength={120} />
@@ -98,7 +94,7 @@ onDestroy(() => {
 	{/if}
 
 	{#each edit.meals as mealEdit, index (mealEdit.meal.id)}
-		<section class={edit.single ? 'mt-4' : 'mt-10'} aria-label={edit.single ? undefined : `Meal ${index + 1}`}>
+		<section class={edit.single ? undefined : 'mt-10'} aria-label={edit.single ? undefined : `Meal ${index + 1}`}>
 			<fieldset class="min-w-0 space-y-5" disabled={!edit.idle}>
 				{#if !edit.single}
 					<div class="flex items-center justify-between gap-3">

@@ -14,6 +14,7 @@ import { audioVolumeState } from '$lib/audio/audio-volume.svelte';
 import AppNavbar from '$lib/components/app/AppNavbar.svelte';
 import BottomActionBarOutlet from '$lib/components/app/BottomActionBarOutlet.svelte';
 import { provideBottomActionBarState } from '$lib/components/app/action-bar-context.svelte';
+import { providePageTitleState } from '$lib/components/app/page-title-context.svelte';
 import DateSelector from '$lib/components/tracker/DateSelector.svelte';
 import GamificationToast from '$lib/components/gamification/GamificationToast.svelte';
 import { provideDateSelectorState } from '$lib/components/tracker/date-selection-context.svelte';
@@ -74,6 +75,7 @@ const bootstrapData = $derived(data as AppBootstrapData);
 const initialPageData = page.data as DatedPageData;
 const dateSelectorState = provideDateSelectorState(markedDates(initialPageData));
 provideBottomActionBarState();
+const pageTitleState = providePageTitleState();
 const dateNavigation = $derived(
 	createDateNavigation(page.url.pathname, page.data as DatedPageData)
 );
@@ -349,6 +351,7 @@ function dateHref(pathname: string, date: string, today: string) {
 			{#if selectedFeature}
 				<TrackerTitle
 					tracker={selectedFeature}
+					pageTitle={pageTitleState.current}
 					settingsActive={page.url.pathname.endsWith('/settings')}
 					class={dateNavigation ? 'mt-2' : undefined}
 				/>

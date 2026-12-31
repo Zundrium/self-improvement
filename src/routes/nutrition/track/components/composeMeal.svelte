@@ -1,6 +1,8 @@
 <script lang="ts">
 import { onMount, tick } from 'svelte';
-import { X } from '@lucide/svelte';
+import { Camera, ChevronLeft, Images, Pencil } from '@lucide/svelte';
+import PageActionBar from '$lib/components/app/PageActionBar.svelte';
+import PageTitle from '$lib/components/app/PageTitle.svelte';
 import {
 	AlertDialog,
 	AlertDialogAction,
@@ -11,6 +13,7 @@ import {
 	AlertDialogHeader,
 	AlertDialogTitle
 } from '$lib/components/ui/alert-dialog';
+import { BottomActionButton, BottomActionGroup } from '$lib/components/ui/bottom-action-bar';
 import { Button } from '$lib/components/ui/button';
 import { Field, FieldLabel } from '$lib/components/ui/field';
 import { Spinner } from '$lib/components/ui/spinner';
@@ -25,10 +28,13 @@ let { draft = $bindable(), closeHref }: { draft: MealDraft; closeHref: string } 
 const MAX_DETAILS_LENGTH = 500;
 let confirmOpen = $state(false);
 let heading = $state<HTMLElement | null>(null);
+let picker = $state<MealPhotoPicker>();
+let takeButton = $state<HTMLElement | null>(null);
 let estimateButton = $state<HTMLElement | null>(null);
 let cancelButton = $state<HTMLElement | null>(null);
 const estimating = $derived(draft.estimation.running);
 const locked = $derived(estimating || draft.photos.readingFiles);
+const retrying = $derived(draft.estimation.problem && !draft.estimation.problem.needsKey);
 
 function requestEstimate() {
 	if (draft.edited) confirmOpen = true;
@@ -51,19 +57,15 @@ onMount(() => {
 });
 </script>
 
-<header class="flex items-center justify-between gap-3">
-	<h2 bind:this={heading} tabindex="-1" class="text-2xl font-medium tracking-[-0.04em] outline-none">
-		Add a meal
-	</h2>
-	<Button href={closeHref} profile="plain" size="small" format="icon" aria-label="Close">
-		<X class="size-5" aria-hidden="true" />
-	</Button>
-</header>
+<PageTitle title="Add a meal" {closeHref} />
+<h2 bind:this={heading} tabindex="-1" class="sr-only">Photos and details</h2>
 
-<fieldset class="mt-4 min-w-0 space-y-5" disabled={locked}>
+<fieldset class="min-w-0 space-y-5" disabled={locked}>
 	<MealPhotoPicker
+		bind:this={picker}
+		bind:takeButton
 		photos={draft.photos}
-		highlighted={!draft.hasSource && !draft.meal}
+		actionsInBar
 		tip="Tip: a photo of the package label improves the estimate."
 	/>
 
@@ -80,9 +82,9 @@ onMount(() => {
 	</Field>
 </fieldset>
 
-<div class="mt-5 space-y-3">
+<PageActionBar contentClass="max-w-xl" mobileOnly={false}>
 	{#if estimating}
-		<div class="flex items-center gap-3 rounded-3xl bg-(--text)/5 py-3 pr-3 pl-4">
+		<div class="flex items-center gap-3">
 			<Spinner class="shrink-0" aria-hidden="true" />
 			<div class="min-w-0 flex-1 text-sm">
 				<p class="font-medium">Estimating your meal…</p>
@@ -93,28 +95,63 @@ onMount(() => {
 			</Button>
 		</div>
 	{:else}
-		{#if draft.estimation.problem}<MealProblem {...draft.estimation.problem} />{/if}
-		<Button
-			bind:ref={estimateButton}
-			profile={draft.hasSource ? 'highlighted' : 'plain'}
-			size="large"
-			class="w-full"
-			disabled={!draft.hasSource || locked}
-			onclick={requestEstimate}
-		>
-			{#if draft.estimation.problem && !draft.estimation.problem.needsKey}Try again{:else if draft.estimated}Estimate again{:else}Estimate meal{/if}
-		</Button>
-		{#if draft.meal}
-			<Button profile="plain" size="medium" class="w-full" disabled={locked} onclick={() => draft.show('review')}>
-				Back to meal
-			</Button>
-		{:else}
-			<Button profile="text" size="medium" class="w-full" disabled={locked} onclick={() => draft.enterManually()}>
-				Enter manually
-			</Button>
-		{/if}
+		<div class="space-y-3">
+			{#if draft.estimation.problem}<MealProblem {...draft.estimation.problem} />{/if}
+			<BottomActionGroup>
+				<BottomActionButton
+					bind:ref={takeButton}
+					tone={draft.hasSource || draft.meal ? 'neutral' : 'primary'}
+					format="icon"
+					aria-label="Take photo"
+					disabled={locked || draft.photos.full}
+					onclick={() => picker?.openCamera()}
+				>
+					<Camera class="size-5" aria-hidden="true" />
+				</BottomActionButton>
+				<BottomActionButton
+					format="icon"
+					aria-label="Gallery"
+					disabled={locked || draft.photos.full}
+					onclick={() => picker?.openGallery()}
+				>
+					<Images class="size-5" aria-hidden="true" />
+				</BottomActionButton>
+				{#if draft.meal}
+					<BottomActionButton
+						format="icon"
+						aria-label="Back to meal"
+						disabled={locked}
+						onclick={() => draft.show('review')}
+					>
+						<ChevronLeft class="size-5" aria-hidden="true" />
+					</BottomActionButton>
+				{:else}
+					<BottomActionButton
+						format="icon"
+						aria-label="Enter manually"
+						disabled={locked}
+						onclick={() => draft.enterManually()}
+					>
+						<Pencil class="size-5" aria-hidden="true" />
+					</BottomActionButton>
+				{/if}
+				<BottomActionButton
+					bind:ref={estimateButton}
+					tone={draft.hasSource ? 'primary' : 'neutral'}
+					class="px-2"
+					disabled={!draft.hasSource || locked}
+					onclick={requestEstimate}
+				>
+					{#if retrying}
+						Try again
+					{:else}
+						Estimate <span class="ml-1 max-[22rem]:sr-only">{draft.estimated ? 'again' : 'meal'}</span>
+					{/if}
+				</BottomActionButton>
+			</BottomActionGroup>
+		</div>
 	{/if}
-</div>
+</PageActionBar>
 
 <AlertDialog bind:open={confirmOpen}>
 	<AlertDialogContent>

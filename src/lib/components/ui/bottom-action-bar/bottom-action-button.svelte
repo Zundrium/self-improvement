@@ -19,6 +19,7 @@ export type BottomActionButtonProps = PressableProps & {
 		format = 'text',
 		expand = true,
 		class: className,
+		ref = $bindable(null),
 		children,
 		...restProps
 	}: BottomActionButtonProps = $props();
@@ -29,6 +30,7 @@ export type BottomActionButtonProps = PressableProps & {
 </script>
 
 <Button
+	bind:ref
 	{profile}
 	tone={tone === 'destructive' ? 'destructive' : 'standard'}
 	size="medium"

@@ -1,7 +1,8 @@
 <script lang="ts">
 import { goto } from '$app/navigation';
 import { resolve } from '$app/paths';
-import { Info, Settings } from '@lucide/svelte';
+import { Info, Settings, X } from '@lucide/svelte';
+import type { PageTitleContent } from '$lib/components/app/page-title-context.svelte';
 import { Button } from '$lib/components/ui/button/index';
 import { cn } from '$lib/utils';
 import type { TrackerColors } from '$lib/trackers/registry';
@@ -13,9 +14,15 @@ type TitledFeature = {
 	settingsHref: string | null;
 	infoHref?: string;
 };
-type Props = { tracker: TitledFeature; settingsActive?: boolean; class?: string };
+type Props = {
+	tracker: TitledFeature;
+	settingsActive?: boolean;
+	/** Replaces the tracker name and its buttons. */
+	pageTitle?: PageTitleContent;
+	class?: string;
+};
 
-let { tracker, settingsActive = false, class: className }: Props = $props();
+let { tracker, settingsActive = false, pageTitle, class: className }: Props = $props();
 </script>
 
 <div
@@ -25,7 +32,7 @@ let { tracker, settingsActive = false, class: className }: Props = $props();
 		className
 	)}
 >
-	{#if !settingsActive && tracker.infoHref}
+	{#if !pageTitle && !settingsActive && tracker.infoHref}
 		<Button
 			href={tracker.infoHref}
 			target="_blank"
@@ -42,9 +49,20 @@ let { tracker, settingsActive = false, class: className }: Props = $props();
 		<span aria-hidden="true"></span>
 	{/if}
 	<h1 class="tracker-title-color text-center text-sm font-medium">
-		{tracker.label}{settingsActive ? ' settings' : ''}
+		{#if pageTitle}{pageTitle.title}{:else}{tracker.label}{settingsActive ? ' settings' : ''}{/if}
 	</h1>
-	{#if tracker.settingsHref && !settingsActive}
+	{#if pageTitle}
+		<Button
+			href={pageTitle.closeHref}
+			profile="text"
+			size="medium" format="icon"
+			class="tracker-title-color"
+			aria-label={pageTitle.closeLabel}
+			onclick={pageTitle.onclose}
+		>
+			<X class="size-5" aria-hidden="true" />
+		</Button>
+	{:else if tracker.settingsHref && !settingsActive}
 		<Button
 			type="button"
 			profile="text"

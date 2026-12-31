@@ -13,16 +13,17 @@ import MealPhotos from './mealPhotos.svelte';
 
 type Props = {
 	photos: PhotoDraft;
-	/** Presents taking a photo as the main action. */
-	highlighted?: boolean;
+	/** Leaves the photo buttons to the page, which opens the camera and gallery itself. */
+	actionsInBar?: boolean;
+	/** Gets the focus back after the camera closes or a photo is removed. */
+	takeButton?: HTMLElement | null;
 	tip?: string;
 };
 
-let { photos, highlighted = false, tip = '' }: Props = $props();
+let { photos, actionsInBar = false, takeButton = $bindable(null), tip = '' }: Props = $props();
 let cameraOpen = $state(false);
 let group = $state<HTMLElement | null>(null);
 let fileInput = $state<HTMLInputElement | null>(null);
-let takeButton = $state<HTMLElement | null>(null);
 
 async function chooseFiles(event: Event) {
 	const input = event.currentTarget as HTMLInputElement;
@@ -31,7 +32,11 @@ async function chooseFiles(event: Event) {
 	await photos.addFiles(files);
 }
 
-function openGallery() {
+export function openCamera() {
+	cameraOpen = true;
+}
+
+export function openGallery() {
 	cameraOpen = false;
 	fileInput?.click();
 }
@@ -65,7 +70,7 @@ function restoreFocus(event: Event) {
 				<li>
 					<Pressable
 						class="aspect-square w-full flex-col items-center justify-center gap-1 rounded-2xl bg-(--text)/5 text-xs"
-						onclick={() => (cameraOpen = true)}
+						onclick={openCamera}
 					>
 						<Plus class="size-5" aria-hidden="true" /> Add photo
 					</Pressable>
@@ -73,27 +78,29 @@ function restoreFocus(event: Event) {
 			{/if}
 		</MealPhotos>
 	{/if}
-	<div class="grid grid-cols-1 gap-2 min-[20rem]:grid-cols-2">
-		<Button
-			bind:ref={takeButton}
-			profile={highlighted ? 'highlighted' : 'plain'}
-			size="medium"
-			class="min-w-0"
-			disabled={photos.full}
-			onclick={() => (cameraOpen = true)}
-		>
-			<Camera class="mr-2 size-4" aria-hidden="true" /> Take photo
-		</Button>
-		<Button
-			profile="plain"
-			size="medium"
-			class="min-w-0"
-			disabled={photos.full}
-			onclick={() => fileInput?.click()}
-		>
-			<Images class="mr-2 size-4" aria-hidden="true" /> Gallery
-		</Button>
-	</div>
+	{#if !actionsInBar}
+		<div class="grid grid-cols-1 gap-2 min-[20rem]:grid-cols-2">
+			<Button
+				bind:ref={takeButton}
+				profile="plain"
+				size="medium"
+				class="min-w-0"
+				disabled={photos.full}
+				onclick={openCamera}
+			>
+				<Camera class="mr-2 size-4" aria-hidden="true" /> Take photo
+			</Button>
+			<Button
+				profile="plain"
+				size="medium"
+				class="min-w-0"
+				disabled={photos.full}
+				onclick={openGallery}
+			>
+				<Images class="mr-2 size-4" aria-hidden="true" /> Gallery
+			</Button>
+		</div>
+	{/if}
 	{#if photos.readingFiles}
 		<p class="flex items-center gap-2 text-sm">
 			<Spinner class="size-4" aria-hidden="true" /> Adding photos…

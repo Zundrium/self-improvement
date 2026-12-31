@@ -36,7 +36,8 @@ const fetchMock = vi.fn<(url: string, init: RequestInit) => Promise<Response>>()
 const tracks: MediaStreamTrack[] = [];
 let component: ReturnType<typeof mount>;
 
-beforeEach(() => {
+beforeEach(async () => {
+	await page.viewport(390, 844);
 	mocks.apiKey = 'test-key';
 	mocks.localOperation.mockReset().mockResolvedValue({});
 	mocks.goto.mockReset().mockResolvedValue(undefined);
@@ -78,7 +79,7 @@ describe('meal entry', () => {
 			await expect.element(camera().getByText(`${count} of 4 photos`)).toBeVisible();
 		}
 		expect(tracks.map(({ readyState }) => readyState)).toEqual(['live']);
-		const taken = photoSources();
+		const taken = photoSources(camera().element());
 		expect(new Set(taken).size).toBe(3);
 
 		await camera().getByRole('button', { name: 'Done' }).click();
@@ -89,6 +90,44 @@ describe('meal entry', () => {
 		expect(saved().meals[0].photos.map(({ thumbnailDataUrl }) => thumbnailDataUrl)).toEqual(taken);
 		expect(sentPhotos()).toHaveLength(3);
 		expect(Object.keys(saved().meals[0].photos[0])).toEqual(['imageDataUrl', 'thumbnailDataUrl']);
+	});
+
+	it('flashes for every photo and removes one without leaving the camera', async () => {
+		const animate = vi.spyOn(Element.prototype, 'animate');
+		const flashes = () =>
+			animate.mock.contexts.filter((node) => (node as Element).matches('[data-camera-flash]'));
+		await button('Take photo').click();
+		const shutter = camera().getByRole('button', { name: 'Take photo' });
+		for (const count of [1, 2, 3, 4]) {
+			await shutter.click();
+			await expect.element(camera().getByText(`${count} of 4 photos`)).toBeVisible();
+			expect(flashes()).toHaveLength(count);
+		}
+		await expect.element(shutter).toBeDisabled();
+		const taken = photoSources(camera().element());
+
+		await camera().getByRole('button', { name: 'Remove photo 2' }).click();
+
+		expect(photoSources(camera().element())).toEqual([taken[0], taken[2], taken[3]]);
+		await expect.element(shutter).toBeEnabled();
+		await expect.element(shutter).toHaveFocus();
+	});
+
+	it('shows its title and actions in the shared bars, with the actions on one row', async () => {
+		await page.viewport(320, 568);
+		await expect.element(page.getByRole('heading', { name: 'Add a meal', level: 1 })).toBeVisible();
+		await expect
+			.element(page.getByRole('link', { name: 'Close' }))
+			.toHaveAttribute('href', '/nutrition/log/2026-09-05');
+		const actions = [...document.querySelectorAll<HTMLElement>('[data-bottom-action-bar] button')];
+		expect(actions).toHaveLength(4);
+		expect(new Set(actions.map((action) => action.getBoundingClientRect().top)).size).toBe(1);
+		for (const action of actions)
+			expect(action.scrollWidth, action.outerHTML).toBeLessThanOrEqual(action.clientWidth);
+		await button('Enter manually').click();
+		await expect
+			.element(page.getByRole('heading', { name: 'Enter your meal', level: 1 }))
+			.toBeVisible();
 	});
 
 	it('closes and releases the camera with Android Back and keeps the photo', async () => {
@@ -333,8 +372,8 @@ function camera() {
 	return page.getByRole('dialog', { name: 'Take photos' });
 }
 
-function photoSources() {
-	return [...document.querySelectorAll<HTMLImageElement>('ul[aria-label="Photos"] img')].map(
+function photoSources(scope: ParentNode = document) {
+	return [...scope.querySelectorAll<HTMLImageElement>('ul[aria-label="Photos"] img')].map(
 		({ src }) => src
 	);
 }

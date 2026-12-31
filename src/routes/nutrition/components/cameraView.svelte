@@ -1,29 +1,44 @@
 <script lang="ts">
-import { onDestroy, onMount } from 'svelte';
+import { onDestroy, onMount, tick } from 'svelte';
 import { SwitchCamera } from '@lucide/svelte';
 import { Button } from '$lib/components/ui/button';
 import { Pressable } from '$lib/components/ui/pressable';
 import { Spinner } from '$lib/components/ui/spinner';
 import { MAX_MEAL_PHOTOS } from '$lib/local/nutrition/model';
+import { prefersReducedMotion } from '$lib/motion/preference';
 import { CameraSession } from '../camera-session.svelte';
 import type { PhotoDraft } from '../photo-draft.svelte';
+import MealPhotos from './mealPhotos.svelte';
 
 type Props = { photos: PhotoDraft; ondone: () => void; ongallery: () => void };
 let { photos, ondone, ongallery }: Props = $props();
 
 let video = $state<HTMLVideoElement | null>(null);
+let flash = $state<HTMLElement | null>(null);
+let shutter = $state<HTMLElement | null>(null);
 let captureError = $state('');
 const camera = new CameraSession(() => video);
-const lastPhoto = $derived(photos.items.at(-1));
 
 function takePhoto() {
 	if (camera.status !== 'ready' || photos.full) return;
 	captureError = '';
 	try {
 		photos.add(camera.capture());
+		showFlash();
 	} catch (cause) {
 		captureError = cause instanceof Error ? cause.message : 'That did not work. Try again.';
 	}
+}
+
+function showFlash() {
+	const opacity = prefersReducedMotion() ? 0.4 : 1;
+	flash?.animate([{ opacity }, { opacity: 0 }], { duration: 300, easing: 'ease-out' });
+}
+
+async function removePhoto(id: string) {
+	photos.remove(id);
+	await tick();
+	shutter?.focus();
 }
 
 onMount(() => void camera.start());
@@ -34,11 +49,16 @@ onDestroy(() => camera.stop());
 	onvisibilitychange={() => (document.hidden ? camera.suspend() : camera.resume())}
 />
 
-<div class="app-gutter flex min-h-16 shrink-0 items-center justify-center gap-3 py-2" role="status">
-	{#if lastPhoto}
-		<img src={lastPhoto.thumbnailDataUrl} alt="" class="size-12 rounded-xl object-cover" />
-	{/if}
-	<p class="text-sm font-medium">
+<div class="app-gutter mx-auto w-full max-w-md shrink-0 space-y-2 py-3">
+	<MealPhotos photos={photos.items} onremove={removePhoto} class="grid-cols-4">
+		{#each { length: MAX_MEAL_PHOTOS - photos.items.length }}
+			<li
+				class="aspect-square rounded-2xl border border-dashed border-(--app-on-color)/40"
+				aria-hidden="true"
+			></li>
+		{/each}
+	</MealPhotos>
+	<p class="text-center text-sm font-medium" role="status">
 		{photos.items.length} of {MAX_MEAL_PHOTOS} photos{photos.full ? '. Tap Done to continue.' : ''}
 	</p>
 </div>
@@ -52,6 +72,12 @@ onDestroy(() => camera.stop());
 		muted
 		class="absolute inset-0 size-full object-contain {camera.facingMode === 'user' ? '-scale-x-100' : ''}"
 	></video>
+	<div
+		bind:this={flash}
+		class="pointer-events-none absolute inset-0 bg-(--app-on-color) opacity-0"
+		data-camera-flash
+		aria-hidden="true"
+	></div>
 	{#if camera.status === 'opening'}
 		<div class="absolute inset-0 flex flex-col items-center justify-center gap-3">
 			<Spinner class="size-8 border-(--app-on-color)/20 border-t-(--app-on-color)" />
@@ -94,6 +120,7 @@ onDestroy(() => camera.stop());
 	</div>
 	{#if camera.status !== 'error'}
 		<Pressable
+			bind:ref={shutter}
 			class="size-18 items-center justify-center rounded-full border-4 border-(--app-on-color) p-1"
 			aria-label="Take photo"
 			disabled={camera.status !== 'ready' || photos.full}
