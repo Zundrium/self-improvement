@@ -11,10 +11,21 @@ import {
 	type NativeAppStateConnection,
 	validateLocalAppState
 } from './state';
-import { DEXIE_STORES } from './database/schema';
+import { DEXIE_STORES, SQLITE_SCHEMA_VERSION } from './database/schema';
 import { DEFAULT_STRETCH_DIFFICULTIES } from './tracker-settings';
 
 const stores: LocalAppStore[] = [];
+const storedStepDay = {
+	localDate: '2026-03-19',
+	count: 9_000,
+	sourceEndAt: '2026-03-19T23:00:00.000Z'
+};
+const migratedStepDay = {
+	date: '2026-03-19',
+	count: 9_000,
+	sourceEndAt: '2026-03-19T23:00:00.000Z',
+	sources: []
+};
 
 afterEach(async () => {
 	await Promise.all(stores.splice(0).map((store) => store.deleteDatabase()));
@@ -45,7 +56,11 @@ describe('relational local app state', () => {
 	it('migrates v2 browser data and enables Chores', async () => {
 		const name = databaseName();
 		const legacy = new Dexie(name);
-		const { choresSessions: _choresSessions, ...versionTwoStores } = DEXIE_STORES;
+		const {
+			choresSessions: _choresSessions,
+			stepDaySources: _stepDaySources,
+			...versionTwoStores
+		} = DEXIE_STORES;
 		legacy.version(2).stores(versionTwoStores);
 		await legacy.table('profile').put({
 			id: 1,
@@ -53,14 +68,46 @@ describe('relational local app state', () => {
 			createdAt: '2026-03-20T12:00:00.000Z'
 		});
 		await legacy.table('enabledTrackers').put({ trackerId: 'steps', position: 0 });
+		await legacy.table('stepDays').put(storedStepDay);
 		legacy.close();
 		const store = trackedStore(name);
 
-		const state = await store.readDomains(['profile', 'chores']);
+		const state = await store.readDomains(['profile', 'chores', 'steps']);
 
 		expect(state.user.name).toBe('Existing user');
 		expect(state.enabledTrackerIds).toEqual(['steps', 'chores']);
 		expect(state.chores.sessions).toEqual([]);
+		expect(state.steps.days).toEqual([migratedStepDay]);
+	});
+
+	it('migrates v3 browser data to step sources without losing data', async () => {
+		const name = databaseName();
+		const legacy = new Dexie(name);
+		const { stepDaySources: _stepDaySources, ...versionThreeStores } = DEXIE_STORES;
+		legacy.version(3).stores(versionThreeStores);
+		await legacy.table('profile').put({
+			id: 1,
+			name: 'Existing user',
+			createdAt: '2026-03-20T12:00:00.000Z'
+		});
+		await legacy.table('stepsSettings').put({ id: 1, dailyGoal: 7_000, lastReceivedAt: null });
+		await legacy.table('stepDays').put(storedStepDay);
+		await legacy
+			.table('choresSessions')
+			.put({ localDate: '2026-03-19', durationSeconds: 600, startedAt: 1 });
+		legacy.close();
+		const store = trackedStore(name);
+
+		const state = await store.readDomains(['profile', 'chores', 'steps']);
+
+		expect(state.user.name).toBe('Existing user');
+		expect(state.chores.sessions).toHaveLength(1);
+		expect(state.steps).toEqual({
+			dailyGoal: 7_000,
+			lastReceivedAt: null,
+			sourceId: null,
+			days: [migratedStepDay]
+		});
 	});
 
 	it('persists concurrent mutations in normalized Dexie tables', async () => {
@@ -81,7 +128,8 @@ describe('relational local app state', () => {
 		expect(await new LocalAppDatabase(name).stepsSettings.get(1)).toEqual({
 			id: 1,
 			dailyGoal: 8_000,
-			lastReceivedAt: null
+			lastReceivedAt: null,
+			sourceId: null
 		});
 	});
 
@@ -204,14 +252,14 @@ describe('relational local app state', () => {
 });
 
 describe('native relational SQLite state', () => {
-	it('initializes v3 normalized tables without a legacy document table', async () => {
+	it('initializes normalized tables without a legacy document table', async () => {
 		const native = new FakeNativeConnection();
 		const store = nativeStore(native);
 
 		const state = await store.readDomains(['profile', 'steps']);
 
 		expect(state.user.name).toBe('You');
-		expect(native.schemaVersion).toBe(3);
+		expect(native.schemaVersion).toBe(SQLITE_SCHEMA_VERSION);
 		expect(native.events.join('\n')).not.toContain('document TEXT');
 		expect(native.events).toContain('execute:false:schema');
 		expect(native.events.join('\n')).not.toContain('PRAGMA journal_mode');
@@ -256,8 +304,10 @@ describe('native relational SQLite state', () => {
 	});
 
 	it('rejects unsupported SQLite schemas', async () => {
-		const store = nativeStore(new FakeNativeConnection(4));
-		await expect(store.read()).rejects.toThrow('Unsupported SQLite schema version: 4');
+		const store = nativeStore(new FakeNativeConnection(SQLITE_SCHEMA_VERSION + 1));
+		await expect(store.read()).rejects.toThrow(
+			`Unsupported SQLite schema version: ${SQLITE_SCHEMA_VERSION + 1}`
+		);
 	});
 });
 
@@ -293,7 +343,8 @@ class FakeNativeConnection implements NativeAppStateConnection {
 	async execute(statement: string, transaction = true) {
 		this.rejectNestedTransaction(transaction);
 		this.events.push(`execute:${transaction}:${statement.startsWith('\n') ? 'schema' : statement}`);
-		if (statement.includes('PRAGMA user_version = 3')) this.schemaVersion = 3;
+		const version = /PRAGMA user_version = (\d+)/.exec(statement)?.[1];
+		if (version) this.schemaVersion = Number(version);
 	}
 
 	async query(statement: string) {

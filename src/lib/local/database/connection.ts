@@ -11,9 +11,9 @@ import {
 	BROWSER_DATABASE_NAME,
 	DEXIE_STORES,
 	SQLITE_DATABASE_NAME,
+	SQLITE_MIGRATIONS,
 	SQLITE_SCHEMA_SQL,
 	SQLITE_SCHEMA_VERSION,
-	SQLITE_V2_TO_V3_SQL,
 	TABLE_COLUMNS,
 	TABLE_KEYS,
 	TABLE_ORDER,
@@ -96,6 +96,7 @@ export class LocalAppDatabase extends Dexie {
 	declare happinessSettings: TypedTables['happinessSettings'];
 	declare periodSettings: TypedTables['periodSettings'];
 	declare stepDays: TypedTables['stepDays'];
+	declare stepDaySources: TypedTables['stepDaySources'];
 	declare sleepDays: TypedTables['sleepDays'];
 	declare sleepApps: TypedTables['sleepApps'];
 	declare trackedPackages: TypedTables['trackedPackages'];
@@ -123,10 +124,10 @@ export class LocalAppDatabase extends Dexie {
 
 	constructor(name = BROWSER_DATABASE_NAME) {
 		super(name);
-		const { choresSessions: _choresSessions, ...versionTwoStores } = DEXIE_STORES;
+		const { choresSessions, stepDaySources, ...versionTwoStores } = DEXIE_STORES;
 		this.version(2).stores(versionTwoStores);
 		this.version(3)
-			.stores(DEXIE_STORES)
+			.stores({ choresSessions })
 			.upgrade(async (transaction) => {
 				const enabledTrackers = transaction.table('enabledTrackers');
 				if (await enabledTrackers.get('chores')) return;
@@ -136,6 +137,7 @@ export class LocalAppDatabase extends Dexie {
 				const position = Math.max(-1, ...rows.map((row) => row.position)) + 1;
 				await enabledTrackers.put({ trackerId: 'chores', position });
 			});
+		this.version(4).stores({ stepDaySources });
 	}
 }
 
@@ -382,10 +384,12 @@ export class NativeRelationalConnection implements RelationalConnection {
 			);
 			if (!Number.isInteger(version) || version < 0)
 				throw new Error('Invalid SQLite schema version.');
-			if (![0, 2, SQLITE_SCHEMA_VERSION].includes(version))
+			if (version !== 0 && version !== SQLITE_SCHEMA_VERSION && !SQLITE_MIGRATIONS[version])
 				throw new Error(`Unsupported SQLite schema version: ${version}`);
 			if (version === 0) await this.runSchemaStatements(connection, SQLITE_SCHEMA_SQL);
-			if (version === 2) await this.runSchemaStatements(connection, SQLITE_V2_TO_V3_SQL);
+			else
+				for (let from = version; from < SQLITE_SCHEMA_VERSION; from += 1)
+					await this.runSchemaStatements(connection, SQLITE_MIGRATIONS[from]);
 			const existing = (await connection.query('SELECT id FROM profile WHERE id = 1;')).values?.[0];
 			if (!existing) await this.writeNow(connection, defaults);
 		});

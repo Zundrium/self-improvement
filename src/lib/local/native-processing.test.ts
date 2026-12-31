@@ -48,12 +48,12 @@ describe('local native processing', () => {
 			timestamp: '2026-03-20T12:00:00.000Z',
 			app_version: '1.0.0',
 			steps: dates.map((day, index) => ({
-				count: (index + 1) * 1_000,
 				start_time: `2026-03-${day}T00:00:00.000Z`,
 				end_time:
 					day === '20'
 						? '2026-03-20T12:00:00.000Z'
-						: `2026-03-${String(Number(day) + 1).padStart(2, '0')}T00:00:00.000Z`
+						: `2026-03-${String(Number(day) + 1).padStart(2, '0')}T00:00:00.000Z`,
+				sources: [{ id: 'example.phone', name: 'Phone', count: (index + 1) * 1_000 }]
 			}))
 		};
 
@@ -99,6 +99,48 @@ describe('native payload ingestion', () => {
 		);
 		await ingest('2026-03-20T23:59:00.000Z', '2026-03-20T22:36:00.000Z');
 		expect(nativeDataRevision()).toBe(start + 2);
+	});
+
+	it('lowers a doubled count on the next sync and keeps its award and older days', async () => {
+		const state = createDefaultAppState(new Date('2026-03-01T12:00:00.000Z'));
+		state.steps.days = [
+			{ date: '2026-03-10', count: 9_000, sources: [] },
+			{ date: '2026-03-19', count: 8_000, sources: [] }
+		].map((day) => ({ ...day, sourceEndAt: `${day.date}T23:00:00.000Z` }));
+		state.steps.days[0].sources = [{ id: 'example.old', name: 'Old', count: 9_000 }];
+		state.gamification.awards = [{ trackerId: 'steps', localDate: '2026-03-19', points: 20 }];
+		await localAppStore.replaceState(state);
+		const revision = nativeDataRevision();
+		const payload = (watch: number): StepsPayload => ({
+			timestamp: '2026-03-20T12:00:00.000Z',
+			app_version: '1.0.0',
+			steps: [
+				{
+					start_time: '2026-03-19T00:00:00.000Z',
+					end_time: '2026-03-20T00:00:00.000Z',
+					sources: [
+						{ id: 'example.phone', name: 'Phone', count: 3_900 },
+						{ id: 'example.watch', name: 'Watch', count: watch }
+					]
+				}
+			]
+		});
+
+		await ingestNativePayload('steps', context, payload(4_100));
+		const { steps, gamification } = await localAppStore.read();
+
+		expect(steps.days.map(({ count }) => count)).toEqual([9_000, 4_100]);
+		expect(steps.days[0].sources).toHaveLength(1);
+		expect(gamification.awards).toContainEqual({
+			trackerId: 'steps',
+			localDate: '2026-03-19',
+			points: 20
+		});
+		expect(nativeDataRevision()).toBe(revision + 1);
+		await ingestNativePayload('steps', context, payload(4_100));
+		expect(nativeDataRevision()).toBe(revision + 1);
+		await ingestNativePayload('steps', context, payload(3_000));
+		expect(nativeDataRevision()).toBe(revision + 2);
 	});
 
 	it('replaces the apps of synced days and keeps untracked apps of older days', async () => {

@@ -4,10 +4,15 @@ const instantSchema = z.iso.datetime();
 const metadataSchema = z
 	.object({ data_origin: z.string().trim().max(255).optional() })
 	.passthrough();
+const sourceSchema = z.object({
+	id: z.string().trim().min(1).max(255),
+	name: z.string().trim().min(1).max(255),
+	count: z.number().int().min(1).max(1_000_000)
+});
 const stepSchema = z.object({
-	count: z.number().int().min(0).max(1_000_000),
 	start_time: instantSchema,
 	end_time: instantSchema,
+	sources: z.array(sourceSchema).max(100),
 	metadata: metadataSchema.optional()
 });
 const payloadSchema = z

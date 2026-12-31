@@ -103,6 +103,10 @@ function validateBackupRelationships(state: LocalAppState) {
 		state.steps.days.map(({ date }) => date),
 		'steps date'
 	);
+	uniqueIds(
+		state.steps.days.flatMap(({ date, sources }) => sources.map(({ id }) => `${date} ${id}`)),
+		'steps source'
+	);
 	uniqueIds(state.nutrition.fastingDates, 'nutrition fasting date');
 	for (const meal of meals) {
 		if (

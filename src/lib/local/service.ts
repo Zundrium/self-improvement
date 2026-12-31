@@ -36,6 +36,7 @@ import {
 } from './happiness/model';
 import { type MenstruationFlow, cycleSummary, menstruationFlows } from './period/model';
 import { summarizeUsage } from './screen-time/model';
+import { countedStepSource, knownStepSources, recountStepDays } from './steps/model';
 import { isStretchScheduled } from './stretch/model';
 import { buildActionSnapshot } from './action-snapshot';
 import { recordAchievementUnlock } from './achievement-engine';
@@ -258,7 +259,13 @@ export class LocalAppService {
 			throw new LocalServiceError(404, 'Tracker settings not found.');
 		const domain = settingsDomain(trackerId);
 		if (method === 'GET')
-			return settingsForTracker(await this.store.readTrackerSettings(domain), trackerId);
+			return settingsForTracker(
+				// The steps settings offer the sources found in the stored days.
+				trackerId === 'steps'
+					? await this.store.readDomains([domain])
+					: await this.store.readTrackerSettings(domain),
+				trackerId
+			);
 		if (method !== 'PATCH') throw methodNotAllowed();
 		const state = await this.updateWithCompletionNotification([domain], (state) => {
 			updateTrackerSettings(state, trackerId, body);
@@ -272,14 +279,20 @@ export class LocalAppService {
 		const date = selectedDate(url, today);
 		const keys = dateKeysEndingAt(today, 7);
 		const counts = new Map(state.steps.days.map((day) => [day.date, day.count]));
+		const settings = settingsForTracker(state, 'steps');
+		const counted = countedStepSource(
+			state.steps.days.find((day) => day.date === date)?.sources ?? [],
+			state.steps.sourceId
+		);
 		return {
-			settings: settingsForTracker(state, 'steps'),
+			settings,
 			connection: { dailyGoal: state.steps.dailyGoal, lastReceivedAt: state.steps.lastReceivedAt },
 			isSynced: Boolean(state.steps.lastReceivedAt),
 			hasData: state.steps.days.some(({ count }) => count > 0),
 			date,
 			today,
 			steps: counts.get(date) ?? 0,
+			sourceName: settings.sources.find(({ id }) => id === counted?.id)?.name ?? null,
 			progressDays: trackerProgressDays(date, today, (day) => counts.get(day) ?? 0),
 			days: keys.toReversed().map((date) => ({ date, count: counts.get(date) ?? 0 }))
 		};
@@ -732,7 +745,11 @@ function settingsForTracker<T extends SettingsTrackerId>(
 	trackerId: T
 ): TrackerSettingsDataMap[T] {
 	const settings = {
-		steps: { dailyGoal: state.steps.dailyGoal },
+		steps: {
+			dailyGoal: state.steps.dailyGoal,
+			sourceId: state.steps.sourceId,
+			sources: knownStepSources(state.steps.days, state.steps.sourceId)
+		},
 		'screen-time': { dailyLimitMinutes: state.screenTime.dailyLimitMinutes },
 		fitness: { defaultSets: state.fitness.defaultSets },
 		meditation: { defaultDurationSeconds: state.meditation.defaultDurationSeconds },
@@ -755,8 +772,11 @@ function updateTrackerSettings(
 	trackerId: SettingsTrackerId,
 	body: Record<string, unknown>
 ) {
-	if (trackerId === 'steps')
+	if (trackerId === 'steps') {
 		state.steps.dailyGoal = integerSetting(body.dailyGoal, state.steps.dailyGoal, 1_000, 100_000);
+		state.steps.sourceId = stepSourceSetting(body.sourceId, state.steps);
+		state.steps.days = recountStepDays(state.steps.days, state.steps.sourceId);
+	}
 	if (trackerId === 'screen-time')
 		state.screenTime.dailyLimitMinutes = integerSetting(
 			body.dailyLimitMinutes,
@@ -801,6 +821,14 @@ function updateTrackerSettings(
 			60
 		);
 	}
+}
+
+function stepSourceSetting(value: unknown, steps: LocalAppState['steps']) {
+	if (value === undefined) return steps.sourceId;
+	if (value === null) return null;
+	const source = knownStepSources(steps.days, steps.sourceId).find(({ id }) => id === value);
+	if (!source) throw badRequest('Choose a known step source.');
+	return source.id;
 }
 
 function profileData(state: LocalAppState): ProfileData {

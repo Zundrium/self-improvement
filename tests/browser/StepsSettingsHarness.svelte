@@ -8,5 +8,5 @@ let dailyGoal = $state(5000);
 </script>
 
 <Button profile="plain" size="small" onclick={() => (dailyGoal = 7000)}>Load updated settings</Button>
-<StepsSettings settings={{ dailyGoal }} />
+<StepsSettings settings={{ dailyGoal, sourceId: null, sources: [{ id: 'com.example.watch', name: 'Example Watch' }] }} />
 <BottomActionBarOutlet />

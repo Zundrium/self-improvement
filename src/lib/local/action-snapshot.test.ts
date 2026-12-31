@@ -8,7 +8,8 @@ describe('action snapshot', () => {
 		state.steps.days.push({
 			date: '2026-04-10',
 			count: 0,
-			sourceEndAt: '2026-04-10T12:00:00.000Z'
+			sourceEndAt: '2026-04-10T12:00:00.000Z',
+			sources: []
 		});
 		state.fitness.defaultSets = 4;
 		state.screenTime.trackedPackages = ['app.focus'];

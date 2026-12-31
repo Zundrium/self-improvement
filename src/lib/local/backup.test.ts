@@ -6,6 +6,7 @@ import {
 	backupFileName,
 	BACKUP_MAX_BYTES,
 	isAutomaticBackupDue,
+	parseBackupJson,
 	serializeBackupEnvelope,
 	validateBackupEnvelope
 } from './backup';
@@ -39,6 +40,25 @@ describe('backup envelope', () => {
 		expect(() =>
 			validateBackupEnvelope({ ...envelope(), state: { ...envelope().state, version: 1 } })
 		).toThrow();
+	});
+
+	it('restores backups from before step sources and exports the sources of new ones', () => {
+		const day = { date: '2026-03-20', count: 9_000, sourceEndAt: '2026-03-20T23:00:00.000Z' };
+		const sources = [{ id: 'example.phone', name: 'Phone', count: 9_000 }];
+		const old = envelope();
+		const steps = { dailyGoal: 5_000, lastReceivedAt: null };
+
+		expect(
+			validateBackupEnvelope({ ...old, state: { ...old.state, steps: { ...steps, days: [day] } } })
+				.state.steps
+		).toEqual({ ...steps, sourceId: null, days: [{ ...day, sources: [] }] });
+
+		const current = envelope();
+		current.state.steps.sourceId = 'example.phone';
+		current.state.steps.days = [{ ...day, sources }];
+		expect(parseBackupJson(serializeBackupEnvelope(current)).state.steps).toEqual(
+			current.state.steps
+		);
 	});
 
 	it('rejects v1 backups with a clear version error', () => {

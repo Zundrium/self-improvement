@@ -2,9 +2,9 @@ export type StepsPayload = {
 	timestamp: string;
 	app_version: string;
 	steps: Array<{
-		count: number;
 		start_time: string;
 		end_time: string;
+		sources: Array<{ id: string; name: string; count: number }>;
 	}>;
 };
 

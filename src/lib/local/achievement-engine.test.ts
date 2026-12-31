@@ -395,7 +395,7 @@ function addCompleteDate(state: LocalAppState, date: string, index: number) {
 }
 
 function stepDay(date: string, count: number) {
-	return { date, count, sourceEndAt: `${date}T12:00:00.000Z` };
+	return { date, count, sourceEndAt: `${date}T12:00:00.000Z`, sources: [] };
 }
 
 function sleepDay(localDate: string): LocalAppState['sleep']['days'][number] {

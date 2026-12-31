@@ -6,6 +6,7 @@ import type { ScreenTimePayload, SleepPayload, StepsPayload } from '$domain/payl
 import { dateKeysEndingAt, isLocalDayStart, localDateForInstant } from '$lib/trackers/dates';
 import { parseScreenTimePayload } from './native/screen-time';
 import { parseHealthConnectPayload } from './native/steps';
+import { countedStepSource } from './steps/model';
 import { notifyNewTrackerCompletions } from './completion-events';
 import { buildGamification } from './gamification';
 import {
@@ -57,7 +58,7 @@ export async function ingestNativePayload(
 				processNativePayload(state, tracker, context, payload);
 				buildGamification(state);
 			},
-			nativePayloadScope(tracker, payload)
+			nativePayloadScope(tracker, context, payload)
 		);
 		if (!before) throw new Error('Native completion baseline was not loaded.');
 		if (shownData(before, tracker) !== shownData(after, tracker)) dataRevision += 1;
@@ -74,8 +75,17 @@ function nativePayloadDomains(tracker: TrackerId): LocalDomain[] {
 	return ['screenTime'];
 }
 
-function nativePayloadScope(tracker: TrackerId, payload: unknown): MutationScope {
-	if (tracker === 'steps') return {};
+function nativePayloadScope(
+	tracker: TrackerId,
+	{ timeZone }: SyncContext,
+	payload: unknown
+): MutationScope {
+	if (tracker === 'steps')
+		return {
+			appDates: parseHealthConnectPayload(payload).steps.map(({ start_time }) =>
+				localDateForInstant(start_time, timeZone)
+			)
+		};
 	if (tracker === 'sleep') return { appDates: parseSleepPayload(payload).dates };
 	return { appDates: parseScreenTimePayload(payload).screen_time.map(({ date }) => date) };
 }
@@ -86,7 +96,12 @@ function shownData(state: LocalAppState, tracker: TrackerId) {
 	if (tracker === 'steps')
 		return JSON.stringify([
 			Boolean(state.steps.lastReceivedAt),
-			state.steps.days.map(({ date, count }) => [date, count])
+			state.steps.days.map(({ date, count, sources }) => [
+				date,
+				count,
+				countedStepSource(sources, state.steps.sourceId)?.id,
+				sources.map(({ id, name }) => `${id}\u0000${name}`).sort()
+			])
 		]);
 	return JSON.stringify([
 		Boolean(state.sleep.lastReceivedAt),
@@ -166,8 +181,9 @@ function saveStepSample(
 		...state.steps.days.filter((day) => day.date !== date),
 		{
 			date,
-			count: sample.count,
-			sourceEndAt: sample.end_time
+			count: countedStepSource(sample.sources, state.steps.sourceId)?.count ?? 0,
+			sourceEndAt: sample.end_time,
+			sources: sample.sources
 		}
 	].sort(byDate);
 }

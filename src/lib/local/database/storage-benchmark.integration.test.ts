@@ -175,7 +175,8 @@ function yearOfData() {
 	state.steps.days = dates.map((date, index) => ({
 		date,
 		count: date === TODAY ? 7_000 : 3_000 + ((index * 137) % 9_000),
-		sourceEndAt: `${date}T11:00:00.000Z`
+		sourceEndAt: `${date}T11:00:00.000Z`,
+		sources: stepSources(date === TODAY ? 7_000 : 3_000 + ((index * 137) % 9_000))
 	}));
 	state.sleep.days = dates.map((date, index) => sleepDay(date, index));
 	state.screenTime.trackedPackages = ['example.app0', 'example.app1', 'example.app2'];
@@ -285,11 +286,18 @@ function stepsPayload(run: number): StepsPayload {
 		timestamp: NOW.toISOString(),
 		app_version: '1.0.0',
 		steps: dateKeysEndingAt(TODAY, 7).map((date) => ({
-			count: 9_000 + run,
 			start_time: `${date}T00:00:00.000Z`,
-			end_time: date === TODAY ? NOW.toISOString() : `${date}T23:59:59.000Z`
+			end_time: date === TODAY ? NOW.toISOString() : `${date}T23:59:59.000Z`,
+			sources: stepSources(9_000 + run)
 		}))
 	};
+}
+
+function stepSources(count: number) {
+	return [
+		{ id: 'example.phone', name: 'Example Phone', count },
+		{ id: 'example.watch', name: 'Example Watch', count: count - 500 }
+	];
 }
 
 function newMeal(run: number) {

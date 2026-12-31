@@ -13,6 +13,7 @@ import type {
 	NutritionEntryData,
 	PeriodData,
 	ScreenTimeData,
+	StepsData,
 	StretchData,
 	TrackerSettingsDataMap
 } from '$lib/api-types';
@@ -126,7 +127,7 @@ describe('local app service', () => {
 
 		expect(
 			await service.request<TrackerSettingsDataMap['steps']>('/api/app/steps/settings')
-		).toEqual({ dailyGoal: 5_000 });
+		).toEqual({ dailyGoal: 5_000, sourceId: null, sources: [] });
 		expect(
 			await service.request<TrackerSettingsDataMap['screen-time']>('/api/app/screen-time/settings')
 		).toEqual({ dailyLimitMinutes: 240 });
@@ -176,6 +177,47 @@ describe('local app service', () => {
 		});
 		expect(state.happiness.defaultRating).toBe(4);
 		expect(state.period).toMatchObject({ defaultFlow: 'heavy', fallbackCycleDays: 35 });
+	});
+
+	it('recounts stored days at once when the step source changes', async () => {
+		const now = new Date('2026-03-20T12:00:00.000Z');
+		const store = trackedStore();
+		const service = new LocalAppService(store, () => now);
+		const phone = { id: 'example.phone', name: 'Phone', count: 6_000 };
+		const watch = { id: 'example.watch', name: 'Watch', count: 4_000 };
+		const state = createDefaultAppState(now);
+		state.steps.days = [
+			{ date: '2026-03-05', count: 9_999, sources: [] },
+			{ date: '2026-03-18', count: 6_000, sources: [phone] },
+			{ date: '2026-03-19', count: 6_000, sources: [phone, watch] }
+		].map((day) => ({ ...day, sourceEndAt: `${day.date}T23:00:00.000Z` }));
+		await store.replaceState(state);
+		const page = (date: string) => service.request<StepsData>(`/api/app/steps?date=${date}`);
+
+		expect(await page('2026-03-19')).toMatchObject({ steps: 6_000, sourceName: 'Phone' });
+		const settings = await service.request(
+			'/api/app/steps/settings',
+			patch({ sourceId: 'example.watch' })
+		);
+
+		expect(settings).toEqual({
+			dailyGoal: 5_000,
+			sourceId: 'example.watch',
+			sources: [
+				{ id: 'example.phone', name: 'Phone' },
+				{ id: 'example.watch', name: 'Watch' }
+			]
+		});
+		expect(await page('2026-03-19')).toMatchObject({ steps: 4_000, sourceName: 'Watch' });
+		expect(await page('2026-03-18')).toMatchObject({ steps: 6_000, sourceName: 'Phone' });
+		expect(await page('2026-03-05')).toMatchObject({ steps: 9_999, sourceName: null });
+		await service.request('/api/app/steps/settings', patch({ dailyGoal: 8_000 }));
+		expect((await page('2026-03-19')).settings.sourceId).toBe('example.watch');
+		await service.request('/api/app/steps/settings', patch({ sourceId: null }));
+		expect(await page('2026-03-19')).toMatchObject({ steps: 6_000, sourceName: 'Phone' });
+		await expect(
+			service.request('/api/app/steps/settings', patch({ sourceId: 'example.unknown' }))
+		).rejects.toMatchObject({ status: 400 });
 	});
 
 	it('applies persisted defaults to tracker data and new entries', async () => {
@@ -286,7 +328,8 @@ describe('local app service', () => {
 		state.steps.days.push({
 			date: '2026-03-22',
 			count: state.steps.dailyGoal,
-			sourceEndAt: '2026-03-22T12:00:00.000Z'
+			sourceEndAt: '2026-03-22T12:00:00.000Z',
+			sources: []
 		});
 		state.stretch.sessions = ['2026-03-20', '2026-03-23'].map((localDate) => ({
 			id: localDate,

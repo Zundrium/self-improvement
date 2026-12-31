@@ -2,7 +2,7 @@ import { rollingLocalDayRanges } from '../domain/day-ranges';
 import type { SyncContext, TrackerId } from '../domain/model';
 import { buildScreenTimePayload } from '../domain/screen-time';
 import { buildSleepPayload } from '../domain/sleep';
-import { buildStepsPayload, rollingStepDayRanges } from '../domain/steps';
+import { buildStepsPayload } from '../domain/steps';
 import type { TrackerJob } from '../domain/sync-coordinator';
 import { ingestNativePayload } from '$lib/local/native-processing';
 import { getAppVersion } from './app';
@@ -37,9 +37,12 @@ export function createNativeTrackerJobs(
 }
 
 async function collectSteps(health: AndroidHealthAdapter, context: SyncContext, now: Date) {
-	const days = rollingStepDayRanges(now, context.timeZone);
-	const [samples, version] = await Promise.all([health.aggregateSteps(days), getAppVersion()]);
-	return buildStepsPayload(samples, now, version);
+	const days = rollingLocalDayRanges(now, context.timeZone);
+	const [records, version] = await Promise.all([
+		health.readStepRecords(days[0], now),
+		getAppVersion()
+	]);
+	return buildStepsPayload(records, days, now, version);
 }
 
 async function collectSleep(usage: AndroidUsageAdapter, context: SyncContext, now: Date) {

@@ -31,7 +31,8 @@ export const stepsSettings = sqliteTable(
 	{
 		id: singletonId(),
 		dailyGoal: integer('daily_goal').notNull(),
-		lastReceivedAt: text('last_received_at')
+		lastReceivedAt: text('last_received_at'),
+		sourceId: text('source_id')
 	},
 	(table) => [check('steps_settings_singleton', sql`${table.id} = 1`)]
 );
@@ -125,6 +126,18 @@ export const stepDays = sqliteTable(
 		sourceEndAt: text('source_end_at').notNull()
 	},
 	(table) => [index('step_days_source_end_idx').on(table.sourceEndAt)]
+);
+export const stepDaySources = sqliteTable(
+	'step_day_sources',
+	{
+		localDate: text('local_date')
+			.notNull()
+			.references(() => stepDays.localDate, { onDelete: 'cascade' }),
+		sourceId: text('source_id').notNull(),
+		name: text('name').notNull(),
+		count: integer('count').notNull()
+	},
+	(table) => [primaryKey({ columns: [table.localDate, table.sourceId] })]
 );
 export const sleepDays = sqliteTable(
 	'sleep_days',
@@ -384,6 +397,7 @@ export const sqliteTables = {
 	happinessSettings,
 	periodSettings,
 	stepDays,
+	stepDaySources,
 	sleepDays,
 	sleepApps,
 	trackedPackages,
@@ -437,6 +451,7 @@ export const TABLE_KEYS: { [K in TableName]: Array<keyof RelationalRows[K] & str
 	happinessSettings: ['id'],
 	periodSettings: ['id'],
 	stepDays: ['localDate'],
+	stepDaySources: ['localDate', 'sourceId'],
 	sleepDays: ['localDate'],
 	sleepApps: ['localDate', 'packageName'],
 	trackedPackages: ['packageName'],
@@ -467,7 +482,12 @@ export const TABLE_COLUMNS: { [K in TableName]: Record<keyof RelationalRows[K] &
 	{
 		profile: { id: 'id', name: 'name', createdAt: 'created_at' },
 		enabledTrackers: { trackerId: 'tracker_id', position: 'position' },
-		stepsSettings: { id: 'id', dailyGoal: 'daily_goal', lastReceivedAt: 'last_received_at' },
+		stepsSettings: {
+			id: 'id',
+			dailyGoal: 'daily_goal',
+			lastReceivedAt: 'last_received_at',
+			sourceId: 'source_id'
+		},
 		sleepSettings: {
 			id: 'id',
 			bedtime: 'bedtime',
@@ -505,6 +525,12 @@ export const TABLE_COLUMNS: { [K in TableName]: Record<keyof RelationalRows[K] &
 			fallbackCycleDays: 'fallback_cycle_days'
 		},
 		stepDays: { localDate: 'local_date', count: 'count', sourceEndAt: 'source_end_at' },
+		stepDaySources: {
+			localDate: 'local_date',
+			sourceId: 'source_id',
+			name: 'name',
+			count: 'count'
+		},
 		sleepDays: {
 			localDate: 'local_date',
 			configuredBedtime: 'configured_bedtime',
@@ -652,14 +678,14 @@ export const BOOLEAN_COLUMNS: Partial<Record<TableName, string[]>> = {
 	nativeSyncStatus: ['failureRetryable']
 };
 
-export const SQLITE_SCHEMA_VERSION = 3;
+export const SQLITE_SCHEMA_VERSION = 4;
 export const SQLITE_DATABASE_NAME = 'self-improvement-local-v2';
 export const BROWSER_DATABASE_NAME = 'self-improvement-local-v2';
 
 export const SQLITE_SCHEMA_SQL = `
 CREATE TABLE profile (id INTEGER PRIMARY KEY CHECK (id = 1), name TEXT NOT NULL, created_at TEXT NOT NULL);
 CREATE TABLE enabled_trackers (tracker_id TEXT PRIMARY KEY NOT NULL, position INTEGER NOT NULL);
-CREATE TABLE steps_settings (id INTEGER PRIMARY KEY CHECK (id = 1), daily_goal INTEGER NOT NULL, last_received_at TEXT);
+CREATE TABLE steps_settings (id INTEGER PRIMARY KEY CHECK (id = 1), daily_goal INTEGER NOT NULL, last_received_at TEXT, source_id TEXT);
 CREATE TABLE sleep_settings (id INTEGER PRIMARY KEY CHECK (id = 1), bedtime TEXT NOT NULL, reminders_enabled INTEGER NOT NULL CHECK (reminders_enabled IN (0, 1)), last_received_at TEXT);
 CREATE TABLE screen_time_settings (id INTEGER PRIMARY KEY CHECK (id = 1), daily_limit_minutes INTEGER NOT NULL, last_received_at TEXT);
 CREATE TABLE fitness_settings (id INTEGER PRIMARY KEY CHECK (id = 1), default_sets INTEGER NOT NULL);
@@ -673,6 +699,7 @@ CREATE TABLE happiness_settings (id INTEGER PRIMARY KEY CHECK (id = 1), default_
 CREATE TABLE period_settings (id INTEGER PRIMARY KEY CHECK (id = 1), default_flow TEXT NOT NULL, fallback_cycle_days INTEGER NOT NULL);
 CREATE TABLE step_days (local_date TEXT PRIMARY KEY, count INTEGER NOT NULL, source_end_at TEXT NOT NULL);
 CREATE INDEX step_days_source_end_idx ON step_days(source_end_at);
+CREATE TABLE step_day_sources (local_date TEXT NOT NULL, source_id TEXT NOT NULL, name TEXT NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (local_date, source_id), FOREIGN KEY (local_date) REFERENCES step_days(local_date) ON DELETE CASCADE);
 CREATE TABLE sleep_days (local_date TEXT PRIMARY KEY, configured_bedtime TEXT NOT NULL, window_start_at TEXT, window_end_at TEXT, late_usage_seconds INTEGER NOT NULL, latest_screen_activity_at TEXT, status TEXT NOT NULL, source_timestamp TEXT);
 CREATE INDEX sleep_days_status_date_idx ON sleep_days(status, local_date DESC);
 CREATE TABLE sleep_apps (local_date TEXT NOT NULL, package_name TEXT NOT NULL, name TEXT NOT NULL, seconds INTEGER NOT NULL, violating INTEGER NOT NULL CHECK (violating IN (0, 1)), PRIMARY KEY (local_date, package_name), FOREIGN KEY (local_date) REFERENCES sleep_days(local_date) ON DELETE CASCADE);
@@ -709,16 +736,24 @@ CREATE TABLE rewards (id TEXT PRIMARY KEY, name TEXT NOT NULL, emoji TEXT NOT NU
 CREATE TABLE redemptions (id TEXT PRIMARY KEY, reward_id TEXT, name TEXT NOT NULL, emoji TEXT NOT NULL, price INTEGER NOT NULL, redeemed_at TEXT NOT NULL, FOREIGN KEY (reward_id) REFERENCES rewards(id) ON DELETE SET NULL);
 CREATE INDEX redemptions_date_idx ON redemptions(redeemed_at DESC);
 CREATE TABLE native_sync_status (tracker_id TEXT PRIMARY KEY, permission TEXT NOT NULL, outcome TEXT NOT NULL, last_attempt_at TEXT, last_success_at TEXT, failure_category TEXT, failure_message TEXT, failure_retryable INTEGER NOT NULL DEFAULT 1 CHECK (failure_retryable IN (0, 1)));
-PRAGMA user_version = 3;
+PRAGMA user_version = 4;
 `;
 
-export const SQLITE_V2_TO_V3_SQL = `
+/** Each entry upgrades a database from its key to the next version. */
+export const SQLITE_MIGRATIONS: Record<number, string> = {
+	2: `
 CREATE TABLE chores_sessions (local_date TEXT PRIMARY KEY, duration_seconds INTEGER NOT NULL, started_at INTEGER NOT NULL);
 CREATE INDEX chores_sessions_started_idx ON chores_sessions(started_at DESC);
 INSERT OR IGNORE INTO enabled_trackers (tracker_id, position)
 VALUES ('chores', COALESCE((SELECT MAX(position) + 1 FROM enabled_trackers), 0));
 PRAGMA user_version = 3;
-`;
+`,
+	3: `
+ALTER TABLE steps_settings ADD COLUMN source_id TEXT;
+CREATE TABLE step_day_sources (local_date TEXT NOT NULL, source_id TEXT NOT NULL, name TEXT NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (local_date, source_id), FOREIGN KEY (local_date) REFERENCES step_days(local_date) ON DELETE CASCADE);
+PRAGMA user_version = 4;
+`
+};
 
 export const DEXIE_STORES: Record<TableName, string> = {
 	profile: 'id',
@@ -736,6 +771,7 @@ export const DEXIE_STORES: Record<TableName, string> = {
 	happinessSettings: 'id',
 	periodSettings: 'id',
 	stepDays: 'localDate, sourceEndAt',
+	stepDaySources: '[localDate+sourceId], localDate',
 	sleepDays: 'localDate, [status+localDate]',
 	sleepApps: '[localDate+packageName], localDate',
 	trackedPackages: 'packageName',

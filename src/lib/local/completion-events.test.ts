@@ -33,7 +33,8 @@ function completeEveryTracker(state: ReturnType<typeof createDefaultAppState>) {
 	state.steps.days.push({
 		date: '2026-03-20',
 		count: state.steps.dailyGoal,
-		sourceEndAt: timestamp
+		sourceEndAt: timestamp,
+		sources: []
 	});
 	state.sleep.days.push({
 		localDate: '2026-03-20',

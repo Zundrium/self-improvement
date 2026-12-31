@@ -160,7 +160,23 @@ const stateSchema = z.strictObject({
 	steps: z.object({
 		dailyGoal: z.number().int().min(1_000).max(100_000),
 		lastReceivedAt: instant.nullable(),
-		days: z.array(z.object({ date, count: z.number().int().nonnegative(), sourceEndAt: instant }))
+		sourceId: z.string().min(1).nullable().default(null),
+		days: z.array(
+			z.object({
+				date,
+				count: z.number().int().nonnegative(),
+				sourceEndAt: instant,
+				sources: z
+					.array(
+						z.object({
+							id: z.string().min(1),
+							name: z.string().min(1),
+							count: z.number().int().nonnegative()
+						})
+					)
+					.default([])
+			})
+		)
 	}),
 	sleep: z.object({
 		bedtime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
@@ -305,7 +321,7 @@ export const ALL_LOCAL_DOMAINS: readonly LocalDomain[] = [
 
 const DOMAIN_TABLES: Record<LocalDomain, readonly TableName[]> = {
 	profile: ['profile', 'enabledTrackers'],
-	steps: ['stepsSettings', 'stepDays'],
+	steps: ['stepsSettings', 'stepDays', 'stepDaySources'],
 	sleep: ['sleepSettings', 'sleepDays', 'sleepApps'],
 	screenTime: ['screenTimeSettings', 'trackedPackages', 'screenTimeDays', 'screenTimeApps'],
 	fitness: ['fitnessSettings', 'fitnessExerciseSpeeds', 'fitnessCompletions'],
@@ -377,6 +393,7 @@ const DAILY_PROJECTION_DATED_TABLES: readonly TableName[] = [
 ];
 /** Child rows that gamification needs only partly; `readGamificationRows` selects them. */
 const GAMIFICATION_CHILD_TABLES = new Set<TableName>([
+	'stepDaySources',
 	'sleepApps',
 	'screenTimeApps',
 	'nutritionMedia',
@@ -694,6 +711,9 @@ export class LocalAppStore {
 			return {
 				...emptyRelationalData(),
 				...parents,
+				stepDaySources: writeDomains.includes('steps')
+					? await readAppRows(read, 'stepDaySources', scope.appDates)
+					: [],
 				sleepApps: writeDomains.includes('sleep')
 					? await readAppRows(read, 'sleepApps', scope.appDates)
 					: [],
@@ -841,7 +861,12 @@ export function createDefaultAppState(now = new Date()): LocalAppState {
 		},
 		rewards: [],
 		redemptions: [],
-		steps: { dailyGoal: TRACKER_DEFAULTS.steps.dailyGoal, lastReceivedAt: null, days: [] },
+		steps: {
+			dailyGoal: TRACKER_DEFAULTS.steps.dailyGoal,
+			lastReceivedAt: null,
+			sourceId: null,
+			days: []
+		},
 		sleep: { bedtime: '22:30', remindersEnabled: true, lastReceivedAt: null, days: [] },
 		screenTime: {
 			dailyLimitMinutes: TRACKER_DEFAULTS.screenTime.dailyLimitMinutes,
@@ -931,7 +956,7 @@ async function readTables(
 	);
 }
 
-function readAppRows<T extends 'sleepApps' | 'screenTimeApps'>(
+function readAppRows<T extends 'stepDaySources' | 'sleepApps' | 'screenTimeApps'>(
 	read: RelationalRowReader,
 	table: T,
 	dates: readonly string[] | undefined
@@ -1006,13 +1031,26 @@ function writeProfileRows(data: RelationalData, state: LocalAppState) {
 }
 function writeStepsRows(data: RelationalData, state: LocalAppState) {
 	data.stepsSettings = [
-		{ id: 1, dailyGoal: state.steps.dailyGoal, lastReceivedAt: state.steps.lastReceivedAt }
+		{
+			id: 1,
+			dailyGoal: state.steps.dailyGoal,
+			lastReceivedAt: state.steps.lastReceivedAt,
+			sourceId: state.steps.sourceId
+		}
 	];
 	data.stepDays = state.steps.days.map((day) => ({
 		localDate: day.date,
 		count: day.count,
 		sourceEndAt: day.sourceEndAt
 	}));
+	data.stepDaySources = state.steps.days.flatMap((day) =>
+		day.sources.map(({ id: sourceId, name, count }) => ({
+			localDate: day.date,
+			sourceId,
+			name,
+			count
+		}))
+	);
 }
 function writeSleepRows(data: RelationalData, state: LocalAppState) {
 	data.sleepSettings = [
@@ -1215,8 +1253,19 @@ function readStepsRows(state: LocalAppState, data: Partial<RelationalData>) {
 	const settings = data.stepsSettings?.[0];
 	state.steps.dailyGoal = settings?.dailyGoal ?? state.steps.dailyGoal;
 	state.steps.lastReceivedAt = settings?.lastReceivedAt ?? null;
+	state.steps.sourceId = settings?.sourceId ?? null;
+	const sources = groupRows(data.stepDaySources, ({ localDate }) => localDate);
 	state.steps.days = (data.stepDays ?? [])
-		.map(({ localDate: date, count, sourceEndAt }) => ({ date, count, sourceEndAt }))
+		.map(({ localDate: date, count, sourceEndAt }) => ({
+			date,
+			count,
+			sourceEndAt,
+			sources: (sources.get(date) ?? []).map(({ sourceId: id, name, count }) => ({
+				id,
+				name,
+				count
+			}))
+		}))
 		.toSorted(byDate);
 }
 function readSleepRows(state: LocalAppState, data: Partial<RelationalData>) {

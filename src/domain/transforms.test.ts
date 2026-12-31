@@ -2,19 +2,25 @@ import { CalendarDate } from '@internationalized/date';
 import { describe, expect, it } from 'vitest';
 import { parseScreenTimePayload } from '$lib/local/native/screen-time';
 import { parseHealthConnectPayload } from '$lib/local/native/steps';
-import { toLocalDayRange } from './day-ranges';
+import { type LocalDayRange, toLocalDayRange } from './day-ranges';
 import { APP_PACKAGE, buildScreenTimePayload, type NativeUsageStats } from './screen-time';
 import { buildSleepPayload } from './sleep';
-import { buildStepsPayload, rollingStepDayRanges } from './steps';
+import { buildStepsPayload, type StepRecord } from './steps';
 
 const timestamp = new Date('2025-11-03T12:00:00.000Z');
 const appVersion = '1.2.3';
 
 describe('steps payload transformation', () => {
-	it('sums every aggregate bucket into one local-midnight daily snapshot', () => {
-		const range = toLocalDayRange(new CalendarDate(2025, 11, 2), 'America/New_York');
+	const newYork = (month: number, day: number) =>
+		toLocalDayRange(new CalendarDate(2025, month, day), 'America/New_York');
+
+	it('keeps phone and watch apart in one local-midnight daily snapshot', () => {
 		const payload = buildStepsPayload(
-			[{ range, samples: [{ value: 4_000 }, { value: 1_500, values: { sum: 1_500 } }] }],
+			[
+				record('phone', 4_000, '2025-11-02T14:00:00Z', '2025-11-02T15:00:00Z', 'Example Phone'),
+				record('watch', 4_500, '2025-11-02T14:00:00Z', '2025-11-02T15:00:00Z', 'Example Watch')
+			],
+			[newYork(11, 2)],
 			timestamp,
 			appVersion
 		);
@@ -25,45 +31,98 @@ describe('steps payload transformation', () => {
 			app_version: appVersion,
 			steps: [
 				{
-					count: 5_500,
 					start_time: '2025-11-02T04:00:00.000Z',
-					end_time: '2025-11-03T05:00:00.000Z'
+					end_time: '2025-11-03T05:00:00.000Z',
+					sources: [
+						{ id: 'phone', name: 'Example Phone', count: 4_000 },
+						{ id: 'watch', name: 'Example Watch', count: 4_500 }
+					]
 				}
 			]
 		});
 	});
 
-	it('ends only the current local day at the collection instant', () => {
-		const days = rollingStepDayRanges(timestamp, 'America/New_York', 2);
-		const completeToday = toLocalDayRange(new CalendarDate(2025, 11, 3), 'America/New_York');
-		const payload = buildStepsPayload(
-			[days[0], completeToday].map((range) => ({ range, samples: [{ value: 100 }] })),
-			timestamp,
-			appVersion
-		);
+	it('counts overlapping records of one source once at the highest rate', () => {
+		// 100 steps a minute for an hour, and 150 a minute from halfway until 30 minutes later.
+		const records = [
+			record('app', 6_000, '2025-11-03T08:00:00Z', '2025-11-03T09:00:00Z', 'Phone'),
+			record('app', 9_000, '2025-11-03T08:30:00Z', '2025-11-03T09:30:00Z', 'Watch'),
+			record('app', 100, '2025-11-03T10:00:00Z', '2025-11-03T10:01:00Z'),
+			record('app', 100, '2025-11-03T10:00:00Z', '2025-11-03T10:01:00Z')
+		];
 
-		expect(days[0]).toMatchObject({
-			date: '2025-11-02',
-			end: '2025-11-03T05:00:00.000Z'
-		});
-		expect(days[1]).toMatchObject({
-			date: '2025-11-03',
-			end: timestamp.toISOString(),
-			endMilliseconds: timestamp.getTime()
-		});
+		expect(sources(records, [newYork(11, 3)])).toEqual([
+			[{ id: 'app', name: 'Watch', count: 3_000 + 9_000 + 100 }]
+		]);
+		expect(sources(records.toReversed(), [newYork(11, 3)])).toEqual(
+			sources(records, [newYork(11, 3)])
+		);
+	});
+
+	it('splits records at midnight and rounds only the day total', () => {
+		const midnight = [
+			record('app', 90, '2025-11-04T04:30:00Z', '2025-11-04T06:00:00Z'),
+			...Array.from({ length: 3 }, (_, index) =>
+				record('app', 1, `2025-11-04T0${index}:00:00Z`, `2025-11-04T0${index}:30:00Z`)
+			),
+			record('other', 1, '2025-11-04T04:40:00Z', '2025-11-04T05:20:00Z'),
+			record('other', 1, '2025-11-05T04:40:00Z', '2025-11-05T05:20:00Z')
+		];
+
+		// The other source has half a step on both sides of the day, so together one.
+		expect(sources(midnight, [newYork(11, 3), newYork(11, 4)])).toEqual([
+			[
+				{ id: 'app', name: 'app', count: 33 },
+				{ id: 'other', name: 'other', count: 1 }
+			],
+			[
+				{ id: 'app', name: 'app', count: 60 },
+				{ id: 'other', name: 'other', count: 1 }
+			]
+		]);
+	});
+
+	it.each([
+		['25-hour', 11, 2, '2025-11-02T04:00:00Z', '2025-11-04T05:00:00Z', 4_900, [2_500, 2_400]],
+		['23-hour', 3, 9, '2025-03-09T05:00:00Z', '2025-03-11T04:00:00Z', 4_700, [2_300, 2_400]]
+	] as const)('splits by real time on a %s day', (_name, month, day, start, end, steps, counts) => {
+		const days = [newYork(month, day), newYork(month, day + 1)];
+
+		expect(
+			sources([record('app', steps, start, end)], days).map(([source]) => source.count)
+		).toEqual(counts);
+	});
+
+	it('ends only the current local day at the collection instant', () => {
+		const payload = buildStepsPayload([], [newYork(11, 2), newYork(11, 3)], timestamp, appVersion);
+
 		expect(payload.steps.map(({ end_time }) => end_time)).toEqual([
 			'2025-11-03T05:00:00.000Z',
 			timestamp.toISOString()
 		]);
 	});
 
-	it('rejects an invalid aggregate instead of weakening the daily value', () => {
-		const range = toLocalDayRange(new CalendarDate(2025, 11, 2), 'UTC');
-
-		expect(() =>
-			buildStepsPayload([{ range, samples: [{ value: 1.5 }] }], timestamp, appVersion)
-		).toThrow();
+	it.each([
+		record('app', 1.5, '2025-11-03T08:00:00Z', '2025-11-03T09:00:00Z'),
+		record('app', 1, '2025-11-03T09:00:00Z', '2025-11-03T08:00:00Z'),
+		record('', 1, '2025-11-03T08:00:00Z', '2025-11-03T09:00:00Z')
+	])('rejects an invalid record instead of weakening the daily value', (invalid) => {
+		expect(() => sources([invalid], [newYork(11, 3)])).toThrow();
 	});
+
+	function sources(records: StepRecord[], days: LocalDayRange[]) {
+		return buildStepsPayload(records, days, timestamp, appVersion).steps.map((day) => day.sources);
+	}
+
+	function record(
+		sourceId: string,
+		value: number,
+		startDate: string,
+		endDate: string,
+		sourceName = sourceId
+	): StepRecord {
+		return { sourceId, sourceName, value, startDate, endDate };
+	}
 });
 
 describe('sleep payload transformation', () => {

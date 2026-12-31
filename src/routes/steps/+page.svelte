@@ -35,7 +35,7 @@ const history = $derived(
 		ariaLabel: 'Five-day step progress'
 	}}
 >
-	<StepsSummarySection steps={data.steps} goal={dailyGoal} />
+	<StepsSummarySection steps={data.steps} goal={dailyGoal} sourceName={data.sourceName} />
 	{#if !data.hasData}<NativeDataHelpSection tracker="steps" isSynced={data.isSynced} />{/if}
 	<TrackerHistorySection items={history} {colors} />
 </TrackerPage>

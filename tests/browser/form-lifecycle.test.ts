@@ -82,8 +82,24 @@ describe('form draft lifecycle in Chromium', () => {
 		await expect.element(input).toHaveValue(6500);
 		await expect.element(page.getByRole('button', { name: 'Save changes' })).toBeEnabled();
 		expect(JSON.parse(String(mocks.apiRequest.mock.calls[0]?.[1]?.body))).toEqual({
-			dailyGoal: 6000
+			dailyGoal: 6000,
+			sourceId: null
 		});
+	});
+
+	it('saves a chosen step source and can return to automatic', async () => {
+		mounted.push(mount(StepsSettingsHarness, { target: document.body }));
+		const source = page.getByRole('button', { name: 'Count steps from' });
+		await source.click();
+		await page.getByRole('option', { name: 'Example Watch' }).click();
+		await page.getByRole('button', { name: 'Save changes' }).click();
+		expect(JSON.parse(String(mocks.apiRequest.mock.calls[0]?.[1]?.body))).toEqual({
+			dailyGoal: 5000,
+			sourceId: 'com.example.watch'
+		});
+		await source.click();
+		await page.getByRole('option', { name: 'Automatic' }).click();
+		await expect.element(source).toHaveTextContent('Automatic');
 	});
 
 	it('reconciles a clean settings form when loader props change', async () => {

@@ -1,13 +1,12 @@
-import { Health, type AggregatedSample, type AvailabilityResult } from '@capgo/capacitor-health';
+import { Health, type AvailabilityResult } from '@capgo/capacitor-health';
 import type { LocalDayRange } from '../domain/day-ranges';
 import type { PermissionCheck } from '../domain/model';
 import { healthProviderFailure } from '../domain/native-failures';
-import type { AggregatedStepDay } from '../domain/steps';
-import { mapWithConcurrency } from './bounded-concurrency';
+import type { StepRecord } from '../domain/steps';
 import { requireNativeAndroid } from './platform';
 
 const HEALTH_TYPE = 'steps' as const;
-const DAY_QUERY_CONCURRENCY = 2;
+const DAY_MILLISECONDS = 24 * 60 * 60 * 1_000;
 const AVAILABILITY_REASONS = new Set([
 	'Health Connect needs an update.',
 	'Health Connect is unavailable on this device.',
@@ -48,9 +47,21 @@ export class AndroidHealthAdapter {
 		}
 	}
 
-	async aggregateSteps(days: LocalDayRange[]): Promise<AggregatedStepDay[]> {
+	async readStepRecords(firstDay: LocalDayRange, now: Date): Promise<StepRecord[]> {
 		requireNativeAndroid();
-		return mapWithConcurrency(days, DAY_QUERY_CONCURRENCY, (range) => this.aggregateStepDay(range));
+		try {
+			const { samples } = await Health.readSamples({
+				dataType: HEALTH_TYPE,
+				// A record that began on the previous day can continue into the first day.
+				startDate: new Date(firstDay.startMilliseconds - DAY_MILLISECONDS).toISOString(),
+				endDate: now.toISOString(),
+				// The plugin stops at 100 records unless the limit is 0.
+				limit: 0
+			});
+			return samples;
+		} catch (cause) {
+			throw healthProviderFailure(cause);
+		}
 	}
 
 	async openSettings() {
@@ -62,25 +73,6 @@ export class AndroidHealthAdapter {
 		requireNativeAndroid();
 		await Health.showPrivacyPolicy();
 	}
-
-	private async aggregateStepDay(range: LocalDayRange) {
-		try {
-			const { samples } = await Health.queryAggregated({
-				dataType: HEALTH_TYPE,
-				startDate: range.start,
-				endDate: range.end,
-				bucket: 'day',
-				aggregation: 'sum'
-			});
-			return { range, samples: stepSamples(samples) };
-		} catch (cause) {
-			throw healthProviderFailure(cause);
-		}
-	}
-}
-
-function stepSamples(samples: AggregatedSample[]) {
-	return samples.map(({ value, values }) => ({ value, values: { sum: values.sum } }));
 }
 
 function unavailableHealth(reason?: string): AvailabilityResult {
