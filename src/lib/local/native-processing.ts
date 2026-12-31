@@ -8,7 +8,13 @@ import { parseScreenTimePayload } from './native/screen-time';
 import { parseHealthConnectPayload } from './native/steps';
 import { notifyNewTrackerCompletions } from './completion-events';
 import { buildGamification } from './gamification';
-import { type LocalAppState, type LocalDomain, localAppStore } from './state';
+import {
+	completionBaseline,
+	type LocalAppState,
+	type LocalDomain,
+	localAppStore,
+	type MutationScope
+} from './state';
 
 const sleepIntervalSchema = z.object({
 	package: z.string().trim().min(1).max(255),
@@ -29,6 +35,13 @@ type SleepInterval = z.infer<typeof sleepIntervalSchema>;
 type StoredSleepDay = LocalAppState['sleep']['days'][number];
 type UsageApp = StoredSleepDay['usedApps'][number] & { milliseconds: number };
 
+let dataRevision = 0;
+
+/** Increases when a sync changed what the app shows, not when it only confirmed known data. */
+export function nativeDataRevision() {
+	return dataRevision;
+}
+
 export async function ingestNativePayload(
 	tracker: TrackerId,
 	context: SyncContext,
@@ -40,12 +53,14 @@ export async function ingestNativePayload(
 		const after = await localAppStore.updateGamificationProjection(
 			[...domains, 'gamification'],
 			(state) => {
-				before = structuredClone(state);
+				before = completionBaseline(state, domains);
 				processNativePayload(state, tracker, context, payload);
 				buildGamification(state);
-			}
+			},
+			nativePayloadScope(tracker, payload)
 		);
 		if (!before) throw new Error('Native completion baseline was not loaded.');
+		if (shownData(before, tracker) !== shownData(after, tracker)) dataRevision += 1;
 		notifyNewTrackerCompletions(before, after);
 	} catch (cause) {
 		if (cause instanceof Error && cause.name === 'SyncFailure') throw cause;
@@ -55,8 +70,42 @@ export async function ingestNativePayload(
 
 function nativePayloadDomains(tracker: TrackerId): LocalDomain[] {
 	if (tracker === 'steps') return ['steps'];
-	if (tracker === 'sleep') return ['sleep', 'screenTime'];
+	if (tracker === 'sleep') return ['sleep'];
 	return ['screenTime'];
+}
+
+function nativePayloadScope(tracker: TrackerId, payload: unknown): MutationScope {
+	if (tracker === 'steps') return {};
+	if (tracker === 'sleep') return { appDates: parseSleepPayload(payload).dates };
+	return { appDates: parseScreenTimePayload(payload).screen_time.map(({ date }) => date) };
+}
+
+function shownData(state: LocalAppState, tracker: TrackerId) {
+	// The Screen time page shows its last receipt, so every successful sync changes it.
+	if (tracker === 'screenTime') return state.screenTime.lastReceivedAt;
+	if (tracker === 'steps')
+		return JSON.stringify([
+			Boolean(state.steps.lastReceivedAt),
+			state.steps.days.map(({ date, count }) => [date, count])
+		]);
+	return JSON.stringify([
+		Boolean(state.sleep.lastReceivedAt),
+		state.sleep.days.map((day) => [
+			day.localDate,
+			day.configuredBedtime,
+			day.windowStartAt,
+			day.windowEndAt,
+			day.lateUsageSeconds,
+			day.latestScreenActivityAt,
+			day.status,
+			shownApps(day.usedApps),
+			shownApps(day.violatingApps)
+		])
+	]);
+}
+
+function shownApps(apps: StoredSleepDay['usedApps']) {
+	return apps.map((app) => [app.package, app.name, app.seconds].join('\u0000')).sort();
 }
 
 export function processNativePayload(

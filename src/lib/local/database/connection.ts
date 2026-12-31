@@ -5,6 +5,7 @@ import { drizzle } from 'drizzle-orm/sqlite-proxy';
 import type { AnySQLiteTable } from 'drizzle-orm/sqlite-core';
 import type { MobileSyncStatus } from '$domain/model';
 import { createEmptyStatus, parseStoredStatus } from '$domain/status';
+import { mapWithConcurrency } from '$native/bounded-concurrency';
 import {
 	BOOLEAN_COLUMNS,
 	BROWSER_DATABASE_NAME,
@@ -21,6 +22,16 @@ import {
 	type RelationalRows,
 	type TableName
 } from './schema';
+
+const MEDIA_READ_CONCURRENCY = 4;
+const BINARY_CHUNK_SIZE = 0x8000;
+/** Every stored `[property, column]` pair; the browser-only blob has no column. */
+const STORED_COLUMNS = Object.fromEntries(
+	TABLE_ORDER.map((name) => [
+		name,
+		Object.entries(TABLE_COLUMNS[name]).filter(([property]) => property !== 'blob')
+	])
+) as Record<TableName, Array<[string, string]>>;
 
 export type NativeQueryResult = { values?: Array<Record<string, unknown>> };
 export type NativeDatabaseConnection = {
@@ -49,12 +60,14 @@ export interface RelationalConnection {
 		tables: readonly TableName[],
 		operation: (read: RelationalRowReader) => Promise<T>
 	): Promise<T>;
-	write(data: Partial<RelationalData>, options?: { replaceMedia?: boolean }): Promise<void>;
+	write(data: Partial<RelationalData>, options?: WriteOptions): Promise<void>;
 	deleteDatabase(): Promise<void>;
 }
+/** `current` holds the rows the change started from; rows missing from it are left untouched. */
+export type WriteOptions = { replaceMedia?: boolean; current?: Partial<RelationalData> };
 export type RelationalRowReader = <T extends TableName>(
 	table: T,
-	query: RowQuery,
+	query?: RowQuery,
 	options?: { loadMedia?: boolean }
 ) => Promise<RelationalData[T]>;
 
@@ -156,25 +169,25 @@ export class DexieRelationalConnection implements RelationalConnection {
 		return data;
 	}
 
-	async write(data: Partial<RelationalData>, _options?: { replaceMedia?: boolean }) {
+	async write(data: Partial<RelationalData>, options?: WriteOptions) {
 		const names = TABLE_ORDER.filter((name) => data[name] !== undefined);
 		if (!names.length) return;
 		const tables = names.map((name) => this.database.table(name));
 		await this.database.transaction('rw', tables, async () => {
-			const current = await this.read(names);
+			const current = options?.current ?? (await this.read(names));
 			data = resolveStoredMediaReferences(data, current);
 			for (const name of names.toReversed())
 				await deleteRemovedRows(
 					this.database.table(name),
 					name,
-					current[name],
+					requiredRows(current, name),
 					requiredRows(data, name)
 				);
 			for (const name of names)
 				await putChangedRows(
 					this.database.table(name),
 					name,
-					current[name],
+					requiredRows(current, name),
 					requiredRows(data, name)
 				);
 		});
@@ -195,18 +208,24 @@ export class DexieRelationalConnection implements RelationalConnection {
 		return this.database.transaction(
 			'r',
 			tables.map((table) => this.database.table(table)),
-			() => operation((table, query, options) => this.readRowsNow(table, query, options))
+			// Tables of the transaction itself stay inside it across native awaits.
+			(transaction) =>
+				operation((table, query, options) =>
+					this.readRowsNow(transaction.table(table), table, query, options)
+				)
 		);
 	}
 
 	private async readRowsNow<T extends TableName>(
+		source: Table,
 		table: T,
-		query: RowQuery,
+		query?: RowQuery,
 		options?: { loadMedia?: boolean }
 	) {
-		const rows = (await dexieQuery(
-			this.database.table(table),
-			query
+		if (selectsNothing(query)) return [] as unknown as RelationalData[T];
+		const rows = (await (query
+			? dexieQuery(source, query)
+			: source
 		).toArray()) as RelationalData[T];
 		if (table !== 'nutritionMedia' || options?.loadMedia) return rows;
 		return (rows as RelationalData['nutritionMedia']).map(
@@ -258,11 +277,9 @@ export class NativeRelationalConnection implements RelationalConnection {
 		});
 	}
 
-	async write(data: Partial<RelationalData>, options?: { replaceMedia?: boolean }) {
+	async write(data: Partial<RelationalData>, options?: WriteOptions) {
 		const connection = await this.connection();
-		return serializeNativeOperation(connection, () =>
-			this.writeNow(connection, data, options?.replaceMedia)
-		);
+		return serializeNativeOperation(connection, () => this.writeNow(connection, data, options));
 	}
 
 	async readRows<T extends TableName>(
@@ -282,7 +299,9 @@ export class NativeRelationalConnection implements RelationalConnection {
 			await connection.beginTransaction();
 			try {
 				const result = await operation(async (table, query, options) => {
-					const rows = await this.readTableWhere(connection, table, query);
+					const rows = query
+						? await this.readTableWhere(connection, table, query)
+						: await this.readTable(connection, table);
 					if (options?.loadMedia && table === 'nutritionMedia')
 						await loadNativeMedia({
 							nutritionMedia: rows as RelationalData['nutritionMedia']
@@ -303,21 +322,16 @@ export class NativeRelationalConnection implements RelationalConnection {
 	private async writeNow(
 		connection: NativeDatabaseConnection,
 		data: Partial<RelationalData>,
-		replaceMedia = false
+		options?: WriteOptions
 	) {
 		const names = TABLE_ORDER.filter((name) => data[name] !== undefined);
 		if (!names.length) return;
-		const current = {} as Partial<RelationalData>;
-		for (const name of names)
-			(current as Record<TableName, RelationalData[TableName]>)[name] = await this.readTable(
-				connection,
-				name
-			);
+		const current = options?.current ?? (await this.readTables(connection, names));
 		data = resolveStoredMediaReferences(data, current);
 		const mediaStage = await stageNativeMedia(
 			data.nutritionMedia,
 			current.nutritionMedia,
-			replaceMedia
+			options?.replaceMedia
 		);
 		try {
 			await connection.beginTransaction();
@@ -400,6 +414,12 @@ export class NativeRelationalConnection implements RelationalConnection {
 		return this.connectionPromise;
 	}
 
+	private async readTables(connection: NativeDatabaseConnection, names: readonly TableName[]) {
+		const data = {} as Record<TableName, RelationalData[TableName]>;
+		for (const name of names) data[name] = await this.readTable(connection, name);
+		return data as Partial<RelationalData>;
+	}
+
 	private async readTable<K extends TableName>(connection: NativeDatabaseConnection, name: K) {
 		const table = sqliteTables[name] as AnySQLiteTable;
 		const generated = this.queryBuilder.select().from(table).toSQL();
@@ -412,6 +432,7 @@ export class NativeRelationalConnection implements RelationalConnection {
 		name: K,
 		query: RowQuery
 	) {
+		if (selectsNothing(query)) return [] as unknown as RelationalData[K];
 		const column = (TABLE_COLUMNS[name] as Record<string, string>)[queryKey(query)];
 		if (!column) throw new Error(`Unknown ${name} query column.`);
 		const { clause, values } = sqlQuery(query, column);
@@ -442,9 +463,10 @@ export class NativeRelationalConnection implements RelationalConnection {
 		desired: RelationalData[K]
 	) {
 		const currentRows = new Map(current.map((row) => [rowKey(name, row), row]));
+		const statement = upsertStatement(name);
 		for (const row of desired) {
 			if (rowsEqual(name, currentRows.get(rowKey(name, row)), row)) continue;
-			await connection.run(upsertStatement(name), databaseValues(name, row), false);
+			await connection.run(statement, databaseValues(name, row), false);
 		}
 	}
 }
@@ -632,6 +654,10 @@ function dexieQuery(table: Table, query: RowQuery) {
 		);
 }
 
+function selectsNothing(query: RowQuery | undefined) {
+	return query !== undefined && 'anyOf' in query && !query.anyOf.values.length;
+}
+
 function queryKey(query: RowQuery) {
 	if ('equals' in query) return query.equals.key;
 	if ('anyOf' in query) return query.anyOf.key;
@@ -640,13 +666,11 @@ function queryKey(query: RowQuery) {
 
 function sqlQuery(query: RowQuery, column: string) {
 	if ('equals' in query) return { clause: `"${column}" = ?`, values: [query.equals.value] };
-	if ('anyOf' in query) {
-		if (!query.anyOf.values.length) return { clause: '1 = 0', values: [] };
+	if ('anyOf' in query)
 		return {
 			clause: `"${column}" IN (${query.anyOf.values.map(() => '?').join(', ')})`,
 			values: query.anyOf.values
 		};
-	}
 	return {
 		clause: `"${column}" BETWEEN ? AND ?`,
 		values: [query.between.lower, query.between.upper]
@@ -672,18 +696,10 @@ function rowsEqual<K extends TableName>(
 	right: RelationalRows[K]
 ) {
 	if (!left) return false;
-	if (name === 'nutritionMedia') {
-		const leftMedia = left as RelationalRows['nutritionMedia'];
-		const rightMedia = right as RelationalRows['nutritionMedia'];
-		return (
-			leftMedia.id === rightMedia.id &&
-			leftMedia.mimeType === rightMedia.mimeType &&
-			leftMedia.byteSize === rightMedia.byteSize &&
-			leftMedia.relativePath === rightMedia.relativePath &&
-			leftMedia.createdAt === rightMedia.createdAt
-		);
-	}
-	return JSON.stringify(left) === JSON.stringify(right);
+	return STORED_COLUMNS[name].every(([property]) => {
+		const key = property as keyof RelationalRows[K];
+		return left[key] === right[key];
+	});
 }
 
 function deleteStatement(name: TableName) {
@@ -695,7 +711,7 @@ function deleteStatement(name: TableName) {
 function upsertStatement(name: TableName) {
 	const tableName = getTableName(sqliteTables[name]);
 	const tableColumns = TABLE_COLUMNS[name] as Record<string, string>;
-	const columns = Object.entries(tableColumns).filter(([property]) => property !== 'blob');
+	const columns = STORED_COLUMNS[name];
 	const names = columns.map(([, column]) => `"${column}"`);
 	const keyColumns = new Set(TABLE_KEYS[name].map((key) => tableColumns[key]));
 	const updates = columns
@@ -707,9 +723,9 @@ function upsertStatement(name: TableName) {
 }
 
 function databaseValues<K extends TableName>(name: K, row: RelationalRows[K]) {
-	return Object.keys(TABLE_COLUMNS[name])
-		.filter((property) => property !== 'blob')
-		.map((property) => databaseValue(name, property, row[property as keyof RelationalRows[K]]));
+	return STORED_COLUMNS[name].map(([property]) =>
+		databaseValue(name, property, row[property as keyof RelationalRows[K]])
+	);
 }
 
 function databaseValue(name: TableName, property: string, value: unknown) {
@@ -718,22 +734,17 @@ function databaseValue(name: TableName, property: string, value: unknown) {
 }
 
 function fromDatabaseRow<K extends TableName>(name: K, input: Record<string, unknown>) {
-	const booleans = new Set(BOOLEAN_COLUMNS[name] ?? []);
-	const columns = TABLE_COLUMNS[name] as Record<string, string>;
-	return Object.fromEntries(
-		Object.entries(columns)
-			.filter(([property]) => property !== 'blob')
-			.map(([property, column]) => [
-				property,
-				booleans.has(property) ? Boolean(input[column]) : (input[column] ?? null)
-			])
-	) as RelationalRows[K];
+	const booleans = BOOLEAN_COLUMNS[name];
+	const row: Record<string, unknown> = {};
+	for (const [property, column] of STORED_COLUMNS[name])
+		row[property] = booleans?.includes(property) ? Boolean(input[column]) : (input[column] ?? null);
+	return row as RelationalRows[K];
 }
 
 async function loadNativeMedia(data: Partial<RelationalData>) {
 	if (!data.nutritionMedia?.length) return;
 	const { Directory, Filesystem } = await import('@capacitor/filesystem');
-	for (const media of data.nutritionMedia) {
+	await mapWithConcurrency(data.nutritionMedia, MEDIA_READ_CONCURRENCY, async (media) => {
 		try {
 			const result = await Filesystem.readFile({
 				path: media.relativePath,
@@ -744,7 +755,7 @@ async function loadNativeMedia(data: Partial<RelationalData>) {
 		} catch {
 			media.blob = undefined;
 		}
-	}
+	});
 }
 
 async function stageNativeMedia(
@@ -878,16 +889,18 @@ async function removeNativeFile(path: string) {
 	} catch {}
 }
 
-function base64Blob(base64: string, mimeType: string) {
+export function base64Blob(base64: string, mimeType: string) {
 	const binary = atob(base64);
-	const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
+	const bytes = new Uint8Array(binary.length);
+	for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
 	return new Blob([bytes], { type: mimeType });
 }
 
-async function blobBase64(blob: Blob) {
+export async function blobBase64(blob: Blob) {
 	const bytes = new Uint8Array(await blob.arrayBuffer());
 	let binary = '';
-	for (const byte of bytes) binary += String.fromCharCode(byte);
+	for (let offset = 0; offset < bytes.length; offset += BINARY_CHUNK_SIZE)
+		binary += String.fromCharCode(...bytes.subarray(offset, offset + BINARY_CHUNK_SIZE));
 	return btoa(binary);
 }
 

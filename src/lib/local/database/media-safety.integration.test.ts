@@ -86,6 +86,52 @@ describe('native nutrition media safety', () => {
 		}
 	});
 
+	it('edits one entry without reading or changing the photos and meals of others', async () => {
+		const sqlite = new DatabaseSync(':memory:');
+		const database = new LocalAppDatabase(`media-scoped-edit-${crypto.randomUUID()}`);
+		const store = new LocalAppStore(database, async () => sqliteAdapter(sqlite));
+		const service = new LocalAppService(store, () => new Date('2026-09-05T12:00:00.000Z'));
+		try {
+			const state = nutritionState();
+			const [entry] = state.nutrition.entries;
+			const [meal] = entry.meals;
+			state.nutrition.entries.push({
+				...entry,
+				id: 'other',
+				meals: [
+					{ ...meal, id: 'other-first', imageDataUrl: '' },
+					{ ...meal, id: 'other-second' }
+				]
+			});
+			await store.replaceState(state);
+			await service.request('/api/app/bootstrap');
+			const others = () =>
+				sqlite.prepare("SELECT * FROM nutrition_meals WHERE entry_id = 'other' ORDER BY id").all();
+			const before = others();
+			files.reads = 0;
+
+			const saved = await service.request('/api/app/nutrition/entry/entry', {
+				method: 'PUT',
+				body: JSON.stringify({
+					date: '2026-09-05',
+					time: '10:00',
+					timeZoneOffset: 0,
+					notes: 'Edited'
+				})
+			});
+
+			expect(files.reads).toBe(1);
+			expect(saved).toMatchObject({
+				entry: { notes: 'Edited', meals: [{ imageDataUrl: 'data:image/jpeg;base64,aGVsbG8=' }] }
+			});
+			expect(before).toHaveLength(2);
+			expect(others()).toEqual(before);
+		} finally {
+			database.close();
+			sqlite.close();
+		}
+	});
+
 	it('preserves the original file and row after a transient media read failure during an edit', async () => {
 		const sqlite = new DatabaseSync(':memory:');
 		const database = new LocalAppDatabase(`media-safety-${crypto.randomUUID()}`);

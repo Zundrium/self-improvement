@@ -1,7 +1,13 @@
-import { describe, expect, it } from 'vitest';
+import 'fake-indexeddb/auto';
+import { afterAll, describe, expect, it } from 'vitest';
 import type { SleepPayload, StepsPayload } from '$domain/payloads';
-import { calculateBedtimeAdherence, processNativePayload } from './native-processing';
-import { createDefaultAppState } from './state';
+import {
+	calculateBedtimeAdherence,
+	ingestNativePayload,
+	nativeDataRevision,
+	processNativePayload
+} from './native-processing';
+import { createDefaultAppState, localAppStore } from './state';
 
 const context = { timeZone: 'UTC' };
 
@@ -73,6 +79,56 @@ describe('local native processing', () => {
 		);
 
 		expect(state.screenTime.days.map(({ date }) => date)).toEqual(['2026-03-14', '2026-03-21']);
+	});
+});
+
+describe('native payload ingestion', () => {
+	afterAll(() => localAppStore.deleteDatabase());
+
+	it('raises the data revision only when a sync changes what the app shows', async () => {
+		const start = nativeDataRevision();
+		const ingest = (timestamp: string, end: string) =>
+			ingestNativePayload('sleep', context, sleepPayload(timestamp, end));
+
+		await ingest('2026-03-20T23:50:00.000Z', '2026-03-20T22:35:00.000Z');
+		expect(nativeDataRevision()).toBe(start + 1);
+		await ingest('2026-03-20T23:55:00.000Z', '2026-03-20T22:35:00.000Z');
+		expect(nativeDataRevision()).toBe(start + 1);
+		expect((await localAppStore.readDomains(['sleep'])).sleep.lastReceivedAt).toBe(
+			'2026-03-20T23:55:00.000Z'
+		);
+		await ingest('2026-03-20T23:59:00.000Z', '2026-03-20T22:36:00.000Z');
+		expect(nativeDataRevision()).toBe(start + 2);
+	});
+
+	it('replaces the apps of synced days and keeps untracked apps of older days', async () => {
+		const app = (name: string) => ({
+			package: name,
+			name,
+			minutes: 5,
+			last_used: '2026-03-14T10:00:00.000Z'
+		});
+		const state = createDefaultAppState(new Date('2026-03-14T12:00:00.000Z'));
+		state.screenTime.trackedPackages = ['tracked.app'];
+		state.screenTime.days = ['2026-03-10', '2026-03-14'].map((date) => ({
+			date,
+			totalMinutes: 10,
+			apps: [app('tracked.app'), app('untracked.app')],
+			sourceTimestamp: '2026-03-14T10:00:00.000Z'
+		}));
+		await localAppStore.replaceState(state);
+
+		await ingestNativePayload(
+			'screenTime',
+			context,
+			screenPayload('2026-03-14', '2026-03-14T12:00:00.000Z')
+		);
+
+		const { days } = (await localAppStore.readDomains(['screenTime'])).screenTime;
+		expect(days.map(({ apps }) => apps.map((item) => item.package))).toEqual([
+			['tracked.app', 'untracked.app'],
+			[]
+		]);
 	});
 });
 

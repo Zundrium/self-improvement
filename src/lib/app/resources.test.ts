@@ -4,7 +4,7 @@ const invalidate = vi.hoisted(() =>
 	vi.fn<(predicate: (url: URL) => boolean) => Promise<void>>(() => Promise.resolve())
 );
 vi.mock('$app/navigation', () => ({ invalidate }));
-import { refreshAppData } from './resources';
+import { oncePerReturn, refreshAppData } from './resources';
 
 describe('app resource refresh', () => {
 	beforeEach(() => invalidate.mockClear());
@@ -28,5 +28,25 @@ describe('app resource refresh', () => {
 		release?.();
 		await Promise.all([first, second]);
 		expect(invalidate).toHaveBeenCalledTimes(2);
+	});
+
+	it('shares one refresh between the events of one return to the app', async () => {
+		vi.useFakeTimers({ toFake: ['Date'], now: 10_000 });
+		try {
+			const refresh = vi.fn(() => Promise.resolve());
+			const refreshOnReturn = oncePerReturn(refresh);
+			await refreshOnReturn();
+			vi.setSystemTime(10_200);
+			await refreshOnReturn();
+			expect(refresh).toHaveBeenCalledTimes(1);
+
+			vi.setSystemTime(20_000);
+			await refreshOnReturn();
+			vi.setSystemTime(5_000);
+			await refreshOnReturn();
+			expect(refresh).toHaveBeenCalledTimes(3);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });

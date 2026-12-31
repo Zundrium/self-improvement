@@ -5,6 +5,8 @@ import { localDateForInstant } from '$lib/trackers/dates';
 import type { AppTrackerId } from '$lib/trackers/registry';
 import { appTrackers } from '$lib/trackers/registry';
 import {
+	base64Blob,
+	blobBase64,
 	createNativeDatabaseConnectionAdapter,
 	LocalAppDatabase,
 	nativeConnectionFactory,
@@ -15,6 +17,7 @@ import {
 	type NativeDatabaseConnectionFactory,
 	type NativeSQLiteConnectionOwner,
 	type RelationalRowReader,
+	type RowQuery,
 	type RelationalConnection
 } from './database/connection';
 import {
@@ -340,32 +343,58 @@ const PROFILE_OVERVIEW_TABLES: readonly TableName[] = [
 	'nutritionProfile',
 	'rewards'
 ];
-const DAILY_PROJECTION_OMISSIONS = new Set<TableName>([
+const DAILY_PROJECTION_TABLES: readonly TableName[] = [
+	'stepsSettings',
+	'sleepSettings',
+	'screenTimeSettings',
+	'fitnessSettings',
+	'fitnessExerciseSpeeds',
+	'nutritionProfile',
+	'meditationSettings',
+	'breathingSettings',
+	'stretchSettings',
+	'stretchDifficulties',
+	'happinessSettings',
+	'periodSettings',
+	'trackedPackages',
+	'stepDays',
+	'screenTimeDays',
+	'meditationSessions'
+];
+/** The daily projection only looks at the selected date in these tables. */
+const DAILY_PROJECTION_DATED_TABLES: readonly TableName[] = [
+	'sleepDays',
+	'screenTimeApps',
+	'fitnessCompletions',
+	'nutritionEntries',
+	'nutritionFastingDates',
+	'breathingExercises',
+	'stretchSessions',
+	'choresSessions',
+	'happinessEntries',
+	'happinessReasons',
+	'periodEntries'
+];
+/** Child rows that gamification needs only partly; `readGamificationRows` selects them. */
+const GAMIFICATION_CHILD_TABLES = new Set<TableName>([
 	'sleepApps',
+	'screenTimeApps',
 	'nutritionMedia',
 	'nutritionMeals',
-	'nutritionIngredients',
-	'gamificationMeta',
-	'gamificationAwards',
-	'achievementUnlocks',
-	'rewards',
-	'redemptions',
-	'nativeSyncStatus'
+	'nutritionIngredients'
 ]);
-const GAMIFICATION_PROJECTION_OMISSIONS = new Set<TableName>([
-	'sleepApps',
-	'nutritionIngredients',
-	'nativeSyncStatus'
-]);
-const DAILY_PROJECTION_TABLES = TABLE_ORDER.filter(
-	(table) =>
-		!DAILY_PROJECTION_OMISSIONS.has(table) && table !== 'profile' && table !== 'enabledTrackers'
+const GAMIFICATION_TABLES = TABLE_ORDER.filter((table) => table !== 'nativeSyncStatus');
+const GAMIFICATION_PARENT_TABLES = GAMIFICATION_TABLES.filter(
+	(table) => !GAMIFICATION_CHILD_TABLES.has(table)
 );
-const GAMIFICATION_PROJECTION_TABLES = TABLE_ORDER.filter(
-	(table) => !GAMIFICATION_PROJECTION_OMISSIONS.has(table)
-);
+const PHOTO_ACHIEVEMENT_ID = 'nutrition-photo-meal';
 
 type NutritionMediaRead = 'full' | 'reference' | 'none';
+/** Names the only parents whose child rows a mutation may change; omitted means all of them. */
+export type MutationScope = {
+	appDates?: readonly string[];
+	nutritionEntryIds?: readonly string[];
+};
 
 export class LocalAppStore {
 	private writeQueue = Promise.resolve();
@@ -494,7 +523,7 @@ export class LocalAppStore {
 		return this.updateTableProjection('screenTime', ['trackedPackages'], mutator);
 	}
 
-	async readDailyProjection(includeProfile: boolean) {
+	async readDailyProjection(localDate: string, includeProfile: boolean) {
 		return this.serialize(async () => {
 			await this.ensureInitialized();
 			const domains = includeProfile
@@ -503,14 +532,24 @@ export class LocalAppStore {
 			const tables: readonly TableName[] = includeProfile
 				? ['profile', 'enabledTrackers', ...DAILY_PROJECTION_TABLES]
 				: DAILY_PROJECTION_TABLES;
-			return this.readProjection(domains, tables);
+			const data = await this.connection.readSnapshot(
+				[...tables, ...DAILY_PROJECTION_DATED_TABLES],
+				async (read) => ({
+					...(await readTables(read, tables)),
+					...(await readTables(read, DAILY_PROJECTION_DATED_TABLES, {
+						equals: { key: 'localDate', value: localDate }
+					}))
+				})
+			);
+			return validateLocalAppState(await relationalDataToState(data, domains));
 		});
 	}
 
 	readGamificationProjection() {
 		return this.serialize(async () => {
 			await this.ensureInitialized();
-			return this.readProjection(ALL_LOCAL_DOMAINS, GAMIFICATION_PROJECTION_TABLES, 'reference');
+			const data = await this.readGamificationRows([], {});
+			return validateLocalAppState(await relationalDataToState(data, ALL_LOCAL_DOMAINS));
 		});
 	}
 
@@ -533,18 +572,18 @@ export class LocalAppStore {
 
 	updateGamificationProjection(
 		writeDomains: readonly LocalDomain[],
-		mutator: (state: LocalAppState) => void | Promise<void>
+		mutator: (state: LocalAppState) => void | Promise<void>,
+		scope: MutationScope = {}
 	) {
 		return this.serialize(async () => {
 			await this.ensureInitialized();
-			const tables = gamificationProjectionTables(writeDomains);
-			const nutritionMedia = writeDomains.includes('nutrition') ? 'full' : 'reference';
-			const state = await this.readProjection(ALL_LOCAL_DOMAINS, tables, nutritionMedia);
+			const current = await this.readGamificationRows(writeDomains, scope);
+			const state = await relationalDataToState(current, ALL_LOCAL_DOMAINS);
 			await mutator(state);
 			state.updatedAt = new Date().toISOString();
 			const valid = validateLocalAppState(state);
-			await this.connection.write(stateToRelationalData(valid, writeDomains));
-			return clone(valid);
+			await this.connection.write(stateToRelationalData(valid, writeDomains), { current });
+			return valid;
 		});
 	}
 
@@ -632,10 +671,81 @@ export class LocalAppStore {
 		tables: readonly TableName[],
 		nutritionMedia: NutritionMediaRead = 'none'
 	) {
-		const data = await this.connection.read(tables, {
+		return (await this.readProjectionRows(domains, tables, nutritionMedia)).state;
+	}
+
+	private async readProjectionRows(
+		domains: readonly LocalDomain[],
+		tables: readonly TableName[],
+		nutritionMedia: NutritionMediaRead = 'none'
+	) {
+		const current: Partial<RelationalData> = await this.connection.read(tables, {
 			loadMedia: nutritionMedia === 'full'
 		});
-		return validateLocalAppState(await relationalDataToState(data, domains));
+		return {
+			current,
+			state: validateLocalAppState(await relationalDataToState(current, domains))
+		};
+	}
+
+	private readGamificationRows(writeDomains: readonly LocalDomain[], scope: MutationScope) {
+		return this.connection.readSnapshot(GAMIFICATION_TABLES, async (read) => {
+			const parents = await readTables(read, GAMIFICATION_PARENT_TABLES);
+			return {
+				...emptyRelationalData(),
+				...parents,
+				sleepApps: writeDomains.includes('sleep')
+					? await readAppRows(read, 'sleepApps', scope.appDates)
+					: [],
+				screenTimeApps: await this.readScreenTimeApps(read, parents, writeDomains, scope),
+				...(await this.readNutritionChildren(read, parents, writeDomains, scope))
+			};
+		});
+	}
+
+	private async readScreenTimeApps(
+		read: RelationalRowReader,
+		parents: Partial<RelationalData>,
+		writeDomains: readonly LocalDomain[],
+		{ appDates }: MutationScope
+	) {
+		const writable = writeDomains.includes('screenTime');
+		if (writable && !appDates) return read('screenTimeApps');
+		const tracked = await read('screenTimeApps', {
+			anyOf: {
+				key: 'packageName',
+				values: (parents.trackedPackages ?? []).map(({ packageName }) => packageName)
+			}
+		});
+		if (!writable) return tracked;
+		return uniqueRows(
+			[...tracked, ...(await readAppRows(read, 'screenTimeApps', appDates))],
+			({ localDate, packageName }) => `${localDate}\u0000${packageName}`
+		);
+	}
+
+	private async readNutritionChildren(
+		read: RelationalRowReader,
+		parents: Partial<RelationalData>,
+		writeDomains: readonly LocalDomain[],
+		{ nutritionEntryIds }: MutationScope
+	): Promise<Partial<RelationalData>> {
+		if (writeDomains.includes('nutrition') && !nutritionEntryIds)
+			return readTables(read, ['nutritionMedia', 'nutritionMeals', 'nutritionIngredients']);
+		const entryIds = new Set(nutritionEntryIds);
+		if (!parents.achievementUnlocks?.some((row) => row.achievementId === PHOTO_ACHIEVEMENT_ID)) {
+			const [photoMeal] = await read('nutritionMeals', {
+				between: { key: 'mediaId', lower: mealMediaId(''), upper: mealMediaId('\uffff') }
+			});
+			if (photoMeal) entryIds.add(photoMeal.entryId);
+		}
+		const { nutritionEntries: _entries, ...children } = await this.readNutritionSelection(
+			read,
+			[],
+			Boolean(nutritionEntryIds?.length),
+			[...entryIds]
+		);
+		return children;
 	}
 
 	private async readNutritionSelection(
@@ -675,15 +785,16 @@ export class LocalAppStore {
 	) {
 		return this.serialize(async () => {
 			await this.ensureInitialized();
-			const state = await this.readProjection([domain], tables);
+			const { current, state } = await this.readProjectionRows([domain], tables);
 			await mutator(state);
 			state.updatedAt = new Date().toISOString();
 			const valid = validateLocalAppState(state);
 			const domainData = stateToRelationalData(valid, [domain]);
 			await this.connection.write(
-				Object.fromEntries(tables.map((table) => [table, domainData[table]]))
+				Object.fromEntries(tables.map((table) => [table, domainData[table]])),
+				{ current }
 			);
-			return clone(valid);
+			return valid;
 		});
 	}
 
@@ -693,13 +804,17 @@ export class LocalAppStore {
 		select: (before: LocalAppState, after: LocalAppState) => T
 	) {
 		await this.ensureInitialized();
-		const before = await this.readDomainsNow(domains);
+		const { current, state: before } = await this.readProjectionRows(
+			domains,
+			domainTables(domains),
+			'reference'
+		);
 		const after = clone(before);
 		await mutator(after);
 		after.updatedAt = new Date().toISOString();
 		const valid = validateLocalAppState(after);
-		await this.connection.write(stateToRelationalData(valid, domains));
-		return select(before, clone(valid));
+		await this.connection.write(stateToRelationalData(valid, domains), { current });
+		return select(before, valid);
 	}
 
 	private serialize<T>(operation: () => Promise<T>) {
@@ -806,9 +921,39 @@ function domainTables(domains: readonly LocalDomain[], includeNutritionMedia = t
 	);
 }
 
-function gamificationProjectionTables(writeDomains: readonly LocalDomain[]) {
-	const required = new Set([...GAMIFICATION_PROJECTION_TABLES, ...domainTables(writeDomains)]);
-	return TABLE_ORDER.filter((table) => required.has(table));
+async function readTables(
+	read: RelationalRowReader,
+	tables: readonly TableName[],
+	query?: RowQuery
+): Promise<Partial<RelationalData>> {
+	return Object.fromEntries(
+		await Promise.all(tables.map(async (table) => [table, await read(table, query)] as const))
+	);
+}
+
+function readAppRows<T extends 'sleepApps' | 'screenTimeApps'>(
+	read: RelationalRowReader,
+	table: T,
+	dates: readonly string[] | undefined
+) {
+	return read(table, dates && { anyOf: { key: 'localDate', values: [...dates] } });
+}
+
+/** Copies what a mutation of these domains can change, to compare completions afterwards. */
+export function completionBaseline(
+	state: LocalAppState,
+	domains: readonly LocalDomain[]
+): LocalAppState {
+	const copies = domains.flatMap((domain) =>
+		domain === 'profile' || domain === 'gamification'
+			? []
+			: [[domain, structuredClone(state[domain])] as const]
+	);
+	return {
+		...state,
+		gamification: { ...state.gamification },
+		...Object.fromEntries(copies)
+	};
 }
 
 function emptyRelationalData(): RelationalData {
@@ -1082,10 +1227,10 @@ function readSleepRows(state: LocalAppState, data: Partial<RelationalData>) {
 			remindersEnabled: settings.remindersEnabled,
 			lastReceivedAt: settings.lastReceivedAt
 		});
-	const apps = data.sleepApps ?? [];
+	const apps = groupRows(data.sleepApps, ({ localDate }) => localDate);
 	state.sleep.days = (data.sleepDays ?? [])
 		.map((day) => {
-			const dayApps = apps.filter((app) => app.localDate === day.localDate);
+			const dayApps = apps.get(day.localDate) ?? [];
 			const stored = dayApps.map(({ packageName, name, seconds }) => ({
 				package: packageName,
 				name,
@@ -1110,20 +1255,20 @@ function readScreenTimeRows(state: LocalAppState, data: Partial<RelationalData>)
 	state.screenTime.trackedPackages = (data.trackedPackages ?? [])
 		.map(({ packageName }) => packageName)
 		.sort();
-	const apps = data.screenTimeApps ?? [];
+	const apps = groupRows(data.screenTimeApps, ({ localDate }) => localDate);
 	state.screenTime.days = (data.screenTimeDays ?? [])
 		.map((day) => ({
 			date: day.localDate,
 			totalMinutes: day.totalMinutes,
 			sourceTimestamp: day.sourceTimestamp,
-			apps: apps
-				.filter((app) => app.localDate === day.localDate)
-				.map(({ packageName, name, minutes, lastUsedAt: last_used }) => ({
+			apps: (apps.get(day.localDate) ?? []).map(
+				({ packageName, name, minutes, lastUsedAt: last_used }) => ({
 					package: packageName,
 					name,
 					minutes,
 					last_used
-				}))
+				})
+			)
 		}))
 		.toSorted(byDate);
 }
@@ -1155,8 +1300,8 @@ async function readNutritionRows(state: LocalAppState, data: Partial<RelationalD
 				goalMode: profile.goalMode as NonNullable<LocalAppState['nutrition']['profile']>['goalMode']
 			}
 		: null;
-	const meals = data.nutritionMeals ?? [];
-	const ingredients = data.nutritionIngredients ?? [];
+	const meals = groupRows(data.nutritionMeals, ({ entryId }) => entryId);
+	const ingredients = groupRows(data.nutritionIngredients, ({ mealId }) => mealId);
 	const media = new Map((data.nutritionMedia ?? []).map((item) => [item.id, item]));
 	state.nutrition.entries = await Promise.all(
 		(data.nutritionEntries ?? []).map(async (entry) => ({
@@ -1168,16 +1313,14 @@ async function readNutritionRows(state: LocalAppState, data: Partial<RelationalD
 			thumbnail: '',
 			totals: rowTotals(entry),
 			meals: await Promise.all(
-				meals
-					.filter((meal) => meal.entryId === entry.id)
+				(meals.get(entry.id) ?? [])
 					.toSorted((a, b) => a.position - b.position)
 					.map(async (meal) => ({
 						id: meal.id,
 						name: meal.name,
 						imageDataUrl: await mediaDataUrl(meal.mediaId ? media.get(meal.mediaId) : undefined),
 						totals: rowTotals(meal),
-						ingredients: ingredients
-							.filter((ingredient) => ingredient.mealId === meal.id)
+						ingredients: (ingredients.get(meal.id) ?? [])
 							.toSorted((a, b) => a.position - b.position)
 							.map(({ mealId: _mealId, position: _position, ...ingredient }) => ingredient)
 					}))
@@ -1224,13 +1367,11 @@ function readChoresRows(state: LocalAppState, data: Partial<RelationalData>) {
 function readHappinessRows(state: LocalAppState, data: Partial<RelationalData>) {
 	state.happiness.defaultRating = (data.happinessSettings?.[0]?.defaultRating ??
 		state.happiness.defaultRating) as LocalAppState['happiness']['defaultRating'];
-	const reasons = data.happinessReasons ?? [];
+	const reasons = groupRows(data.happinessReasons, ({ localDate }) => localDate);
 	state.happiness.entries = (data.happinessEntries ?? []).map((entry) => ({
 		...entry,
 		rating: entry.rating as LocalAppState['happiness']['defaultRating'],
-		reasons: reasons
-			.filter((reason) => reason.localDate === entry.localDate)
-			.map(({ reason }) => reason)
+		reasons: (reasons.get(entry.localDate) ?? []).map(({ reason }) => reason)
 	}));
 }
 function readPeriodRows(state: LocalAppState, data: Partial<RelationalData>) {
@@ -1304,8 +1445,7 @@ function mediaRow(
 function parseDataUrl(value: string) {
 	const match = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/.exec(value);
 	if (!match) throw new Error('Nutrition images must be valid JPEG, PNG, or WebP data URLs.');
-	const bytes = Uint8Array.from(atob(match[2]), (character) => character.charCodeAt(0));
-	return { type: match[1], blob: new Blob([bytes], { type: match[1] }) };
+	return { type: match[1], blob: base64Blob(match[2], match[1]) };
 }
 
 function assertResolvedBackupMedia(state: LocalAppState) {
@@ -1319,10 +1459,7 @@ function assertResolvedBackupMedia(state: LocalAppState) {
 async function mediaDataUrl(media: RelationalRows['nutritionMedia'] | undefined) {
 	if (!media) return '';
 	if (!media.blob) return `stored-media:${media.id}`;
-	const bytes = new Uint8Array(await media.blob.arrayBuffer());
-	let binary = '';
-	for (const byte of bytes) binary += String.fromCharCode(byte);
-	return `data:${media.mimeType};base64,${btoa(binary)}`;
+	return `data:${media.mimeType};base64,${await blobBase64(media.blob)}`;
 }
 function mediaExtension(mimeType: string) {
 	return mimeType === 'image/png' ? 'png' : mimeType === 'image/webp' ? 'webp' : 'jpg';
@@ -1350,6 +1487,16 @@ function matchingRewardId(state: LocalAppState, redemption: LocalAppState['redem
 function withoutId<T extends { id: number }>(value: T) {
 	const { id: _id, ...rest } = value;
 	return rest;
+}
+
+function groupRows<T>(rows: readonly T[] | undefined, key: (row: T) => string) {
+	const groups = new Map<string, T[]>();
+	for (const row of rows ?? []) {
+		const group = groups.get(key(row));
+		if (group) group.push(row);
+		else groups.set(key(row), [row]);
+	}
+	return groups;
 }
 
 function uniqueRows<T>(rows: T[], key: (row: T) => string) {

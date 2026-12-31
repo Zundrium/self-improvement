@@ -9,6 +9,8 @@ export const APP_RESOURCES = {
 	tracker: (id: string) => `app:tracker:${id}` as const
 } as const;
 
+const RETURN_WINDOW_MS = 1_000;
+
 type ResourceKey = `${string}:${string}`;
 
 let refreshPromise: Promise<void> | undefined;
@@ -42,6 +44,19 @@ export function refreshAppData(...resources: ResourceKey[]) {
 		});
 	}
 	return refreshPromise;
+}
+
+/** Returning to the app fires both a visibility and a resume event; both share one refresh. */
+export function oncePerReturn(refresh: () => Promise<void>) {
+	let startedAt = Number.NEGATIVE_INFINITY;
+	let current = Promise.resolve();
+	return () => {
+		// The absolute difference keeps a clock that was set back from blocking refreshes.
+		if (Math.abs(Date.now() - startedAt) < RETURN_WINDOW_MS) return current;
+		startedAt = Date.now();
+		current = refresh();
+		return current;
+	};
 }
 
 async function runRefreshes(completion: { resolve: () => void; reject: (cause: unknown) => void }) {

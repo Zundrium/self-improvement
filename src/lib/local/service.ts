@@ -45,7 +45,14 @@ import { buildGamification } from './gamification';
 import * as nutritionMutations from './nutrition/mutations';
 import * as nutritionQueries from './nutrition/queries';
 import { estimatedTdee, nutritionProfile, sumEntries } from './nutrition';
-import { type LocalAppState, type LocalAppStore, type LocalDomain, localAppStore } from './state';
+import {
+	completionBaseline,
+	type LocalAppState,
+	type LocalAppStore,
+	type LocalDomain,
+	localAppStore,
+	type MutationScope
+} from './state';
 import {
 	STRETCH_ACTIVITY_IDS,
 	STRETCH_DIFFICULTIES_BY_ACTIVITY,
@@ -112,7 +119,7 @@ export class LocalAppService {
 		else if (operation === 'updateNutritionEntry') {
 			const value = input as LocalOperationMap['updateNutritionEntry']['input'];
 			result = await nutritionMutations.updateEntry(
-				this.nutritionMutationContext(),
+				this.nutritionMutationContext([value.entryId]),
 				value.entryId,
 				value.entry as unknown as Record<string, unknown>
 			);
@@ -206,13 +213,13 @@ export class LocalAppService {
 		return {
 			profile: state.user,
 			enabledTrackers: enabledTrackers(state),
-			gamification: buildGamification(structuredClone(state), this.clock())
+			gamification: buildGamification(state, this.clock())
 		};
 	}
 
 	private async gamification() {
 		const state = await this.store.readGamificationProjection();
-		return buildGamification(structuredClone(state), this.clock());
+		return buildGamification(state, this.clock());
 	}
 
 	private async unlockAchievements(method: string, body: Record<string, unknown>) {
@@ -238,8 +245,10 @@ export class LocalAppService {
 		if (method !== 'PATCH' && method !== 'POST') throw methodNotAllowed();
 		const domain =
 			Array.isArray(body.trackers) || typeof body.name === 'string' ? 'profile' : 'nutrition';
-		await this.updateWithCompletionNotification([domain], (state) =>
-			updateProfile(state, body, method)
+		await this.updateWithCompletionNotification(
+			[domain],
+			(state) => updateProfile(state, body, method),
+			{ nutritionEntryIds: [] }
 		);
 		return { message: method === 'POST' ? 'Nutrition profile created.' : 'Profile updated.' };
 	}
@@ -531,7 +540,7 @@ export class LocalAppService {
 		if (method === 'GET') return this.readNutritionEntry(entryId);
 		if (method === 'DELETE') return this.deleteNutritionEntry(entryId);
 		if (method !== 'PUT') throw methodNotAllowed();
-		return nutritionMutations.updateEntry(this.nutritionMutationContext(), entryId, body);
+		return nutritionMutations.updateEntry(this.nutritionMutationContext([entryId]), entryId, body);
 	}
 
 	private async readNutritionEntry(entryId: string): Promise<NutritionEntryData> {
@@ -565,11 +574,14 @@ export class LocalAppService {
 		return nutritionMutations.createEntry(this.nutritionMutationContext(), body);
 	}
 
-	private nutritionMutationContext(): nutritionMutations.NutritionMutationContext {
+	private nutritionMutationContext(
+		nutritionEntryIds: readonly string[] = []
+	): nutritionMutations.NutritionMutationContext {
 		return {
 			today: this.today(),
 			fail: (status, message) => new LocalServiceError(status, message),
-			update: (mutator) => this.updateWithCompletionNotification(['nutrition'], mutator),
+			update: (mutator) =>
+				this.updateWithCompletionNotification(['nutrition'], mutator, { nutritionEntryIds }),
 			updatePlain: (mutator) => this.store.updateDomains(['nutrition'], mutator)
 		};
 	}
@@ -650,14 +662,15 @@ export class LocalAppService {
 	}
 
 	private async daySummary(url: URL) {
-		const state = await this.store.readDailyProjection(false);
-		return daySummaryData(state, selectedDate(url, this.today()), this.today());
+		const date = selectedDate(url, this.today());
+		const state = await this.store.readDailyProjection(date, false);
+		return daySummaryData(state, date, this.today());
 	}
 
 	private async actionFeed(url: URL): Promise<ActionFeedData> {
-		const state = await this.store.readDailyProjection(true);
 		const environment = buildActionEnvironment(this.clock(), localTimeZone());
 		const date = selectedDate(url, environment.localDate);
+		const state = await this.store.readDailyProjection(date, true);
 		const summary = daySummaryData(state, date, environment.localDate);
 		const snapshot = buildActionSnapshot(state, date, environment.localDate);
 		return {
@@ -669,16 +682,18 @@ export class LocalAppService {
 
 	private async updateWithCompletionNotification(
 		domains: readonly LocalDomain[],
-		mutator: (state: LocalAppState) => void | Promise<void>
+		mutator: (state: LocalAppState) => void | Promise<void>,
+		scope?: MutationScope
 	) {
 		let before: LocalAppState | undefined;
 		const after = await this.store.updateGamificationProjection(
 			[...domains, 'gamification'],
 			async (state) => {
-				before = structuredClone(state);
+				before = completionBaseline(state, domains);
 				await mutator(state);
 				buildGamification(state, this.clock());
-			}
+			},
+			scope
 		);
 		notifyNewTrackerCompletions(
 			requiredResult(before, 'Completion baseline was not loaded.'),

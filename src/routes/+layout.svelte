@@ -4,7 +4,7 @@ import { APP_RESTORED_EVENT } from '$lib/app/restore';
 import { recordDiagnostic } from '$lib/app/diagnostics';
 import { listenForBack } from '$native/back-navigation';
 import './global.css';
-import { goto, invalidateAll } from '$app/navigation';
+import { goto } from '$app/navigation';
 import { resolve } from '$app/paths';
 import { page } from '$app/state';
 import { onMount, untrack } from 'svelte';
@@ -42,7 +42,8 @@ import { Button } from '$lib/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '$lib/components/ui/card';
 import { rescheduleBedtimeReminderFromApi } from './sleep/reminders';
 import { GAMIFICATION_CHANGED_EVENT } from '$lib/api';
-import { APP_RESOURCES, refreshAppData } from '$lib/app/resources';
+import { APP_RESOURCES, oncePerReturn, refreshAppData } from '$lib/app/resources';
+import { nativeDataRevision } from '$lib/local/native-processing';
 import type { LayoutProps } from './$types';
 
 type DatedPageData = {
@@ -64,6 +65,7 @@ type DateNavigation = {
 
 const ANDROID_SYNC_TOAST = 'android-sync-failure';
 let nativeRefresh: Promise<void> | undefined;
+const refreshOnReturn = oncePerReturn(refreshForNewDay);
 let restoreRevision = $state(0);
 let retryingStartup = $state(false);
 let { data, children }: LayoutProps = $props();
@@ -129,12 +131,12 @@ onMount(() => {
 			if (!disposed) refreshAtMidnight();
 		}, millisecondsUntilNextLocalMidnight());
 	};
-	const handleVisibilityChange = () => {
-		if (document.visibilityState === 'visible') void refreshForNewDay().catch(() => undefined);
+	const handleReturn = () => {
+		if (document.visibilityState === 'visible') void refreshOnReturn().catch(() => undefined);
 	};
 
 	refreshAtMidnight();
-	document.addEventListener('visibilitychange', handleVisibilityChange);
+	document.addEventListener('visibilitychange', handleReturn);
 	if (isNativeAndroid()) {
 		void refreshNativeApp().catch(() => undefined);
 		void listenForBack()
@@ -143,7 +145,7 @@ onMount(() => {
 				else removeBack = remove;
 			})
 			.catch(() => undefined);
-		void listenForResume(refreshForNewDay)
+		void listenForResume(handleReturn)
 			.then((remove) => {
 				if (disposed) remove();
 				else removeResume = remove;
@@ -153,7 +155,7 @@ onMount(() => {
 	return () => {
 		disposed = true;
 		if (midnightTimer) clearTimeout(midnightTimer);
-		document.removeEventListener('visibilitychange', handleVisibilityChange);
+		document.removeEventListener('visibilitychange', handleReturn);
 		removeResume?.();
 		removeBack?.();
 		window.removeEventListener(APP_RESTORED_EVENT, onRestore);
@@ -163,7 +165,7 @@ onMount(() => {
 
 async function refreshForNewDay() {
 	if (document.visibilityState !== 'visible') return;
-	await invalidateAll();
+	await refreshAppData(APP_RESOURCES.bootstrap);
 	if (isNativeAndroid()) await refreshNativeApp();
 }
 
@@ -187,9 +189,12 @@ async function refreshNativeMaintenance() {
 
 async function syncAndroidData() {
 	try {
-		const report = await androidSyncCoordinator.syncStale();
+		const revision = nativeDataRevision();
+		const failures = await storedSyncFailures();
+		await androidSyncCoordinator.syncStale();
 		if (document.visibilityState !== 'visible') return;
-		if (report.results.length) await invalidateAll();
+		if (revision !== nativeDataRevision() || failures !== (await storedSyncFailures()))
+			await refreshAppData(APP_RESOURCES.bootstrap);
 		if (document.visibilityState !== 'visible') return;
 		await showStoredSyncStatus();
 	} catch {
@@ -210,6 +215,10 @@ async function rescheduleBedtimeReminder() {
 			retryable: true
 		});
 	}
+}
+
+async function storedSyncFailures() {
+	return failedTrackerIds(await mobileRepository.loadStatus()).join();
 }
 
 async function showStoredSyncStatus() {
