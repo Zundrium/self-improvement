@@ -13,10 +13,19 @@ export function createCameraStartup() {
 export function cameraVideoConstraints(facingMode: CameraFacingMode): MediaTrackConstraints {
 	return {
 		facingMode: { ideal: facingMode },
-		width: { ideal: 1080 },
-		height: { ideal: 720 },
+		width: { ideal: 1920 },
+		height: { ideal: 1440 },
 		frameRate: { ideal: 30 }
 	};
+}
+
+export function cameraErrorMessage(cause: unknown) {
+	const name = cause instanceof Error ? cause.name : '';
+	if (name === 'NotAllowedError')
+		return 'Allow camera access in your phone settings, or choose photos from your gallery.';
+	if (name === 'NotReadableError')
+		return 'Another app may be using the camera. Try again, or choose photos from your gallery.';
+	return 'The camera could not be opened. You can choose photos from your gallery instead.';
 }
 
 export async function decodeGalleryImage<T>(

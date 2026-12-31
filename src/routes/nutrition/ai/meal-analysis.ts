@@ -25,6 +25,12 @@ export type AIRefinement = AIResult & { reply: string };
 /** `photos` are data URLs of one meal, in the order the user chose. */
 export type MealSource = { photos: string[]; description: string };
 
+export class MissingApiKeyError extends Error {
+	constructor() {
+		super('Add your OpenRouter API key in Profile settings.');
+	}
+}
+
 const ALLOWED_UNITS = new Set(['g', 'ml', 'oz', 'cup', 'tbsp', 'tsp', 'serving', 'piece']);
 
 export async function analyzeMeal(source: MealSource, signal?: AbortSignal) {
@@ -99,7 +105,7 @@ export function validateAIResult(raw: unknown): AIResult {
 export function validateMealEstimate(raw: unknown): AIResult {
 	const meal = asRecord(raw);
 	const ingredients = Array.isArray(meal.ingredients) ? meal.ingredients.slice(0, 40) : [];
-	return validateAIResult({
+	const estimate = validateAIResult({
 		meal_name: cleanText(meal.mealName ?? meal.name, '', 120),
 		ingredients: ingredients.map((value) => {
 			const item = asRecord(value);
@@ -115,6 +121,14 @@ export function validateMealEstimate(raw: unknown): AIResult {
 			};
 		})
 	});
+	// The model must see a unit the user typed, such as "slice", instead of a generic serving.
+	return {
+		...estimate,
+		ingredients: estimate.ingredients.map((item, index) => ({
+			...item,
+			unit: cleanText(asRecord(ingredients[index]).unit, 'serving', 40)
+		}))
+	};
 }
 
 export function validateAIRefinement(raw: unknown): AIRefinement {
@@ -215,7 +229,7 @@ async function requestMealCompletion(
 async function requireOpenRouterApiKey(signal?: AbortSignal) {
 	const operation = localSecretStore.openRouterApiKey();
 	const apiKey = signal ? await withAbort(operation, signal) : await operation;
-	if (!apiKey) throw new Error('Add your OpenRouter API key in Profile settings.');
+	if (!apiKey) throw new MissingApiKeyError();
 	return apiKey;
 }
 

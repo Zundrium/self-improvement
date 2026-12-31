@@ -10,12 +10,6 @@ import {
 	Wheat
 } from '@lucide/svelte';
 import MetricStat from '$lib/components/metrics/MetricStat.svelte';
-import {
-	Accordion,
-	AccordionContent,
-	AccordionItem,
-	AccordionTrigger
-} from '$lib/components/ui/accordion';
 import { Alert, AlertDescription } from '$lib/components/ui/alert';
 import { Badge } from '$lib/components/ui/badge';
 import { Button } from '$lib/components/ui/button';
@@ -27,7 +21,8 @@ import { Textarea } from '$lib/components/ui/textarea';
 import { refineMealEstimate } from '../ai/meal-analysis';
 import { onDestroy } from 'svelte';
 import { RequestLifetime, requestError } from '../workflow';
-import type { EditableIngredient, EditableMeal } from '../draft';
+import { type EditableMeal, newMeal, totalIngredients } from '../draft';
+import MealIngredients from './mealIngredients.svelte';
 
 type RevisionMessage = { role: 'user' | 'assistant'; text: string };
 
@@ -38,7 +33,6 @@ type Props = {
 	notes?: string;
 	meals?: EditableMeal[];
 	error?: string;
-	aiRefinement?: boolean;
 };
 
 let {
@@ -47,8 +41,7 @@ let {
 	name = $bindable(''),
 	notes = $bindable(''),
 	meals = $bindable<EditableMeal[]>([]),
-	error = '',
-	aiRefinement = true
+	error = ''
 }: Props = $props();
 
 let revisionDrafts = $state<Record<string, string>>({});
@@ -58,7 +51,7 @@ let refining = $state<Record<string, boolean>>({});
 const refinementRequests = new Map<string, RequestLifetime>();
 
 const mealsJson = $derived(JSON.stringify(meals));
-const totals = $derived(totalMeals(meals));
+const totals = $derived(totalIngredients(meals.flatMap(({ ingredients }) => ingredients)));
 
 async function refineMeal(mealId: string) {
 	const correction = (revisionDrafts[mealId] ?? '').trim();
@@ -116,74 +109,11 @@ async function refineMeal(mealId: string) {
 onDestroy(() => refinementRequests.forEach((request) => request.cancel()));
 
 function addMeal() {
-	meals = [
-		...meals,
-		{
-			id: crypto.randomUUID(),
-			name: 'Meal',
-			photos: [],
-			ingredients: [newIngredient()]
-		}
-	];
+	meals = [...meals, newMeal('Meal')];
 }
 
 function removeMeal(mealId: string) {
 	meals = meals.filter((meal) => meal.id !== mealId);
-}
-
-function addIngredient(mealId: string) {
-	meals = meals.map((meal) =>
-		meal.id === mealId ? { ...meal, ingredients: [...meal.ingredients, newIngredient()] } : meal
-	);
-}
-
-function removeIngredient(mealId: string, ingredientId: string) {
-	meals = meals.map((meal) =>
-		meal.id === mealId
-			? { ...meal, ingredients: meal.ingredients.filter((item) => item.id !== ingredientId) }
-			: meal
-	);
-}
-
-function newIngredient(): EditableIngredient {
-	return {
-		id: crypto.randomUUID(),
-		name: '',
-		quantity: 1,
-		unit: 'serving',
-		calories: 0,
-		proteinG: 0,
-		carbsG: 0,
-		fatG: 0,
-		notes: ''
-	};
-}
-
-function totalIngredients(items: EditableIngredient[]) {
-	return items.reduce(
-		(total, item) => ({
-			calories: total.calories + (Number(item.calories) || 0),
-			proteinG: total.proteinG + (Number(item.proteinG) || 0),
-			carbsG: total.carbsG + (Number(item.carbsG) || 0),
-			fatG: total.fatG + (Number(item.fatG) || 0)
-		}),
-		{ calories: 0, proteinG: 0, carbsG: 0, fatG: 0 }
-	);
-}
-
-function totalMeals(items: EditableMeal[]) {
-	return items.reduce(
-		(total, meal) => {
-			const value = totalIngredients(meal.ingredients);
-			return {
-				calories: total.calories + value.calories,
-				proteinG: total.proteinG + value.proteinG,
-				carbsG: total.carbsG + value.carbsG,
-				fatG: total.fatG + value.fatG
-			};
-		},
-		{ calories: 0, proteinG: 0, carbsG: 0, fatG: 0 }
-	);
 }
 </script>
 
@@ -288,7 +218,7 @@ function totalMeals(items: EditableMeal[]) {
 						</div>
 					</div>
 				</div>
-				{#if meal.photos.length && aiRefinement}
+				{#if meal.photos.length}
 					<Card class="gap-4">
 						<div class="flex gap-3">
 							<span
@@ -350,111 +280,7 @@ function totalMeals(items: EditableMeal[]) {
 					</Card>
 				{/if}
 
-				<div class="flex items-center justify-between pt-2">
-					<h3 class="text-sm font-medium">Ingredients</h3>
-					<Button type="button" profile="plain" size="small" onclick={() => addIngredient(meal.id)}
-						><Plus class="mr-1 size-3.5" /> Ingredient</Button
-					>
-				</div>
-
-				{#if meal.ingredients.length > 0}
-					<Accordion type="multiple">
-						{#each meal.ingredients as item, itemIndex (item.id)}
-							<AccordionItem value={item.id} class="border-0">
-								<AccordionTrigger>
-									<span class="min-w-0 flex-1"
-										><span class="block truncate">{item.name || `Ingredient ${itemIndex + 1}`}</span
-										><span class="block text-xs font-normal text-(--text-muted)"
-											>{item.quantity} {item.unit} · {item.calories} kcal</span
-										></span
-									>
-								</AccordionTrigger>
-								<AccordionContent class="space-y-4">
-									<div class="grid gap-3 sm:grid-cols-[1fr_120px_140px_auto]">
-										<Field
-											><FieldLabel for="ingredient-name-{item.id}">Name</FieldLabel><Input
-												id="ingredient-name-{item.id}"
-												bind:value={item.name}
-												placeholder="Chicken breast"
-											/></Field
-										>
-										<Field
-											><FieldLabel for="ingredient-quantity-{item.id}">Quantity</FieldLabel><Input
-												id="ingredient-quantity-{item.id}"
-												type="number"
-												min="0"
-												step="0.1"
-												bind:value={item.quantity}
-											/></Field
-										>
-										<Field
-											><FieldLabel for="ingredient-unit-{item.id}">Unit</FieldLabel><Input
-												id="ingredient-unit-{item.id}"
-												bind:value={item.unit}
-												placeholder="serving"
-											/></Field
-										>
-										<Button
-											type="button"
-											profile="plain" tone="destructive"
-											size="medium" format="icon"
-											class="self-end"
-											onclick={() => removeIngredient(meal.id, item.id)}
-											aria-label="Remove ingredient"><Trash2 class="size-4" /></Button
-										>
-									</div>
-									<div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
-										<Field
-											><FieldLabel for="ingredient-calories-{item.id}">Calories</FieldLabel><Input
-												id="ingredient-calories-{item.id}"
-												type="number"
-												min="0"
-												step="0.1"
-												bind:value={item.calories}
-											/></Field
-										>
-										<Field
-											><FieldLabel for="ingredient-protein-{item.id}">Protein (g)</FieldLabel><Input
-												id="ingredient-protein-{item.id}"
-												type="number"
-												min="0"
-												step="0.1"
-												bind:value={item.proteinG}
-											/></Field
-										>
-										<Field
-											><FieldLabel for="ingredient-carbs-{item.id}">Carbs (g)</FieldLabel><Input
-												id="ingredient-carbs-{item.id}"
-												type="number"
-												min="0"
-												step="0.1"
-												bind:value={item.carbsG}
-											/></Field
-										>
-										<Field
-											><FieldLabel for="ingredient-fat-{item.id}">Fat (g)</FieldLabel><Input
-												id="ingredient-fat-{item.id}"
-												type="number"
-												min="0"
-												step="0.1"
-												bind:value={item.fatG}
-											/></Field
-										>
-									</div>
-									<Field
-									><FieldLabel for="ingredient-notes-{item.id}">Notes</FieldLabel><Input
-										id="ingredient-notes-{item.id}"
-											bind:value={item.notes}
-											placeholder="Optional notes"
-										/></Field
-									>
-								</AccordionContent>
-							</AccordionItem>
-						{/each}
-					</Accordion>
-				{:else}
-					<p class="py-6 text-center text-sm text-(--text-muted)">No ingredients yet.</p>
-				{/if}
+				<MealIngredients bind:ingredients={meal.ingredients} />
 			</div>
 			{#if mealIndex < meals.length - 1}<div class="h-4"></div>{/if}
 		{/each}

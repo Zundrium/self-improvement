@@ -2,11 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { cameraVideoConstraints, createCameraStartup, decodeGalleryImage } from './camera';
 
 describe('nutrition camera constraints', () => {
-	it('uses the standard Android sensor request and lets the browser apply portrait orientation', () => {
+	it('asks for enough resolution to read a label and lets the browser apply portrait orientation', () => {
 		expect(cameraVideoConstraints('environment')).toEqual({
 			facingMode: { ideal: 'environment' },
-			width: { ideal: 1080 },
-			height: { ideal: 720 },
+			width: { ideal: 1920 },
+			height: { ideal: 1440 },
 			frameRate: { ideal: 30 }
 		});
 	});

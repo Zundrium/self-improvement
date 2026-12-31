@@ -39,34 +39,55 @@ export function draftFromEntry(entry: NutritionEntry): EntryDraft {
 	};
 }
 
-export function newEntryDraft(date: string): EntryDraft {
-	const now = new Date();
+export function newMeal(name = ''): EditableMeal {
+	return { id: crypto.randomUUID(), name, photos: [], ingredients: [newIngredient()] };
+}
+
+export function newIngredient(): EditableIngredient {
 	return {
-		date,
-		time: `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`,
-		name: 'Meal',
-		notes: '',
-		meals: [
-			{
-				id: crypto.randomUUID(),
-				name: 'Meal',
-				photos: [],
-				ingredients: [
-					{
-						id: crypto.randomUUID(),
-						name: '',
-						quantity: 1,
-						unit: 'serving',
-						calories: 0,
-						proteinG: 0,
-						carbsG: 0,
-						fatG: 0,
-						notes: ''
-					}
-				]
-			}
-		]
+		id: crypto.randomUUID(),
+		name: '',
+		quantity: 1,
+		unit: 'serving',
+		calories: 0,
+		proteinG: 0,
+		carbsG: 0,
+		fatG: 0,
+		notes: ''
 	};
+}
+
+export function ingredientLabel(item: EditableIngredient, index: number) {
+	return item.name.trim() || `Ingredient ${index + 1}`;
+}
+
+/** Leaves out untouched rows and names the others, because storage drops ingredients without a name. */
+export function filledIngredients(items: EditableIngredient[]): EditableIngredient[] {
+	return items
+		.map((item, index) => ({ item, name: ingredientLabel(item, index) }))
+		.filter(({ item }) => item.name.trim() || hasNutrition(item))
+		.map(({ item, name }) => ({ ...item, name }));
+}
+
+export function totalIngredients(items: EditableIngredient[]) {
+	return items.reduce(
+		(total, item) => ({
+			calories: total.calories + amount(item.calories),
+			proteinG: total.proteinG + amount(item.proteinG),
+			carbsG: total.carbsG + amount(item.carbsG),
+			fatG: total.fatG + amount(item.fatG)
+		}),
+		{ calories: 0, proteinG: 0, carbsG: 0, fatG: 0 }
+	);
+}
+
+function hasNutrition({ calories, proteinG, carbsG, fatG }: EditableIngredient) {
+	return [calories, proteinG, carbsG, fatG].some((value) => amount(value) > 0);
+}
+
+/** An emptied number field has no value. */
+function amount(value: number) {
+	return Math.max(0, Number(value) || 0);
 }
 
 export function snapshotDraft(draft: EntryDraft): EntryDraft {

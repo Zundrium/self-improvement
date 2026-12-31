@@ -1,4 +1,5 @@
-export const NUTRITION_REQUEST_TIMEOUT_MS = 30_000;
+/** Long enough for several photos with reasoning. */
+export const NUTRITION_REQUEST_TIMEOUT_MS = 90_000;
 
 export class RequestLifetime {
 	private generation = 0;
@@ -30,6 +31,9 @@ export class RequestLifetime {
 export function requestError(cause: unknown, fallback: string) {
 	if (cause instanceof DOMException && cause.name === 'AbortError')
 		return 'The request was cancelled.';
+	// fetch rejects with a TypeError when there is no connection.
+	if (cause instanceof TypeError)
+		return 'Could not reach the AI service. Check your connection and try again.';
 	return cause instanceof Error ? cause.message : fallback;
 }
 

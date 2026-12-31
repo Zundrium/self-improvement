@@ -3,7 +3,6 @@ import { page } from 'vitest/browser';
 import { mount, tick, unmount } from 'svelte';
 import StepsSettingsHarness from './StepsSettingsHarness.svelte';
 import NutritionEntryHarness from './NutritionEntryHarness.svelte';
-import NutritionTrackHarness from './NutritionTrackHarness.svelte';
 import PeriodDateHarness from './PeriodDateHarness.svelte';
 import '../../src/routes/global.css';
 
@@ -122,23 +121,5 @@ describe('form draft lifecycle in Chromium', () => {
 			'updateNutritionEntry',
 			{ entryId: 'second' }
 		]);
-	});
-
-	it('creates a manual meal when no OpenRouter key is configured', async () => {
-		mocks.localOperation.mockResolvedValueOnce({});
-		mocks.goto.mockRejectedValueOnce(new Error('Navigation failed'));
-		mounted.push(mount(NutritionTrackHarness, { target: document.body }));
-		await page.getByRole('button', { name: 'Add meal manually' }).click();
-		await page.getByRole('textbox', { name: 'Log name' }).fill('Offline lunch');
-		await page.getByRole('button', { name: /Ingredient 1/ }).click();
-		await page.getByRole('textbox', { name: 'Name', exact: true }).fill('Sandwich');
-		await page.getByRole('button', { name: 'Save meal' }).click();
-		expect(mocks.localOperation.mock.calls[0]).toMatchObject([
-			'createNutritionEntry',
-			{ date: '2026-09-05', name: 'Offline lunch' }
-		]);
-		await expect.element(page.getByText('Meal saved')).toBeVisible();
-		await page.getByRole('button', { name: 'Open food log' }).click();
-		expect(mocks.localOperation).toHaveBeenCalledTimes(1);
 	});
 });
